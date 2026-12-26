@@ -4,7 +4,7 @@ import re
 
 from ..job import JOB
 from ..settings import LabError, read_json, write_json
-from .cassandra_ip import session
+from .cassandra_ip import session, snapshot_option
 
 NAME = re.compile(r"dbmetron_[a-f0-9]{16}")
 LEDGER = "datasets.json"
@@ -37,6 +37,13 @@ def tracked(store):
     if NAME.fullmatch(name or "") and state.get("identity"):
         result[name] = dict(hosts=state["identity"])
     return result
+
+
+def preserve(store):
+    """Write the ledger before run files, its only source on older installations, disappear."""
+    path = store.home / LEDGER
+    if not path.exists():
+        write_json(path, tracked(store))
 
 
 def review(store):
@@ -130,9 +137,19 @@ def reset(store, nodes, approved, retry_id=None):
                 current.append(name)
         JOB.checkpoint()
         store.update(dataset=None)
+        clean = bool(current) and snapshot_option(conn)
+        if current and not clean:
+            JOB.say(
+                "This Cassandra version keeps snapshots of dropped tables. Clear them with nodetool to free disk space."
+            )
         for name in current:
             JOB.checkpoint()
             JOB.say("Removing previous benchmark data • " + name)
+            if clean:
+                conn.execute(
+                    f"ALTER TABLE {name}.usertable WITH allow_auto_snapshot = false",
+                    timeout=120,
+                )
             conn.execute(f"DROP KEYSPACE {name}", timeout=120)
         if not managed:
             for name in approved["keyspaces"]:

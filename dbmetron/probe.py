@@ -113,6 +113,16 @@ class Jmx:
 
     def __init__(self, container, keyspace, code):
         self.p = None
+        self.source = container, keyspace, code
+        self.ready = False  # A first reading proves that this node allows JMX.
+        self.late = False  # An unanswered request is still in the pipe.
+        self.retry = None
+        self.start()
+
+    def start(self):
+        container, keyspace, code = self.source
+        self.late = False
+        self.retry = None
         if not keyspace or not code:
             return
         try:
@@ -135,6 +145,7 @@ class Jmx:
             script = """set -eu
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
+trap 'exit 143' TERM
 mkdir "$d/dbmetron"
 printf '%s' "$1" | base64 -d > "$d/dbmetron/NodeStats.class"
 java_bin=java
@@ -153,53 +164,77 @@ done
             pass
 
     def read(self):
+        if not self.p and self.retry is not None and time.monotonic() >= self.retry:
+            self.start()
         if not self.p:
             return {}
+        deadline = time.monotonic() + 3
         try:
+            if self.late:
+                # A paused JVM answers later. Discard that old reading and keep the connection.
+                if not self.wait(deadline):
+                    return {}
+                self.late = False
+                if not self.p.stdout.readline():
+                    raise OSError("JMX reader stopped")
             self.p.stdin.write(b"sample\n")
             self.p.stdin.flush()
-            if select.select([self.p.stdout], [], [], 3)[0]:
-                line = self.p.stdout.readline().split()
-                if line in ([b"listener-unavailable"], [b"access-denied"]):
-                    self.close()
-                    return {"issue": line[0].decode()}
-                if len(line) in (8, 12, 13):
-                    result = {
-                        k: int(v)
-                        for k, v in zip(
-                            (
-                                "gc_count",
-                                "gc_ms",
-                                "compactions",
-                                "pending_compactions",
-                                "storage_bytes",
-                                "compacted_bytes",
-                            ),
-                            line,
-                        )
-                        if v.isdigit()
-                    }
-                    if re.fullmatch(rb"[a-f0-9-]{36}", line[6]):
-                        result["host_id"] = line[6].decode()
-                    if re.fullmatch(rb"[A-Za-z0-9._+-]{1,60}", line[7]):
-                        result["version"] = line[7].decode()
-                    for field, value in zip(
+            self.late = not self.wait(deadline)
+            if self.late:
+                return {}
+            line = self.p.stdout.readline().split()
+            if line in ([b"listener-unavailable"], [b"access-denied"]):
+                self.fail()
+                return {"issue": line[0].decode()}
+            if len(line) in (8, 12, 13):
+                result = {
+                    k: int(v)
+                    for k, v in zip(
                         (
-                            "heap_used",
-                            "heap_committed",
-                            "heap_max",
-                            "heap_initial",
-                            "data_free_bytes",
+                            "gc_count",
+                            "gc_ms",
+                            "compactions",
+                            "pending_compactions",
+                            "storage_bytes",
+                            "compacted_bytes",
                         ),
-                        line[8:],
-                    ):
-                        if value.isdigit():
-                            result[field] = int(value)
-                    return result
+                        line,
+                    )
+                    if v.isdigit()
+                }
+                if re.fullmatch(rb"[a-f0-9-]{36}", line[6]):
+                    result["host_id"] = line[6].decode()
+                if re.fullmatch(rb"[A-Za-z0-9._+-]{1,60}", line[7]):
+                    result["version"] = line[7].decode()
+                for field, value in zip(
+                    (
+                        "heap_used",
+                        "heap_committed",
+                        "heap_max",
+                        "heap_initial",
+                        "data_free_bytes",
+                    ),
+                    line[8:],
+                ):
+                    if value.isdigit():
+                        result[field] = int(value)
+                self.ready = True
+                return result
         except (OSError, ValueError):
             pass
-        self.close()
+        self.fail()
         return {}
+
+    def wait(self, deadline):
+        return select.select(
+            [self.p.stdout], [], [], max(0, deadline - time.monotonic())
+        )[0]
+
+    def fail(self):
+        """Reconnect after a restart. Leave nodes alone that never provided a reading."""
+        self.close()
+        if self.ready:
+            self.retry = time.monotonic() + 15
 
     def close(self):
         if self.p:

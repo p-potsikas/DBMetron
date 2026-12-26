@@ -2445,20 +2445,26 @@ function bindActions() {
 }
 function chart(rows) {
   if (!rows.length) return '<p class="empty">Charts will appear after the first sample.</p>';
-  const start = rows[0].sec,
-    last = rows.at(-1).sec,
+  // Every YCSB process restarts its clock. Place Load, Run and repeated passes one after another.
+  let offset = 0;
+  const times = rows.map((r, i) => {
+    if (i && r.sec <= rows[i - 1].sec) offset += rows[i - 1].sec;
+    return offset + r.sec;
+  });
+  const start = times[0],
+    last = times.at(-1),
     end = Math.max(last, start + 1);
   const x = (t) => 78 + ((t - start) / (end - start)) * 904;
   // Consecutive samples of one phase form a band. A load and a run are separate measurements.
   const bands = [];
-  for (const r of rows) {
-    if (bands.at(-1)?.phase === r.phase) bands.at(-1).to = r.sec;
-    else bands.push({ phase: r.phase, from: r.sec, to: r.sec });
-  }
+  rows.forEach((r, i) => {
+    if (bands.at(-1)?.phase === r.phase) bands.at(-1).to = times[i];
+    else bands.push({ phase: r.phase, from: times[i], to: times[i] });
+  });
   function plot(title, unit, keys) {
     const series = keys
       .filter(([key]) => rows.some((r) => r[key] != null))
-      .map(([key, name, color]) => ({ name, color, values: rows.map((r) => [r.sec, r[key]]) }));
+      .map(([key, name, color]) => ({ name, color, values: rows.map((r, i) => [times[i], r[key]]) }));
     if (!series.length) return "";
     const top = axisTop(Math.max(...series.flatMap((s) => s.values.map((p) => p[1] ?? 0))));
     const y = (v) => 206 - (v / top) * 172;
@@ -2504,7 +2510,8 @@ function chart(rows) {
         "</text>";
     for (const t of ticks(start, end, 6))
       s += '<text x="' + x(t) + '" y="225" text-anchor="middle">' + fmt(t) + "</text>";
-    s += '<text x="530" y="241" text-anchor="middle">Seconds since YCSB started</text>';
+    s +=
+      '<text x="530" y="241" text-anchor="middle">Seconds of YCSB activity · Load and Run in sequence</text>';
     for (const { color, values } of series) {
       let path = "",
         phase = null;
@@ -2874,7 +2881,9 @@ function historyItem(m) {
       r.monitoring_validation?.passed === false ||
       r.instrumentation_notes?.length
       ? "Partial metrics"
-      : "Completed"
+      : Object.values(ph).some((p) => p.errors > 0)
+        ? "Completed with errors"
+        : "Completed"
     : m.id === job.run_id && busy
       ? "Running"
       : m.status === "timed_out" ||
@@ -2990,6 +2999,17 @@ function historyItem(m) {
   if (m.stopped_early) html += '<p class="mut">Recording stopped early by the operator.</p>';
   html += reliabilityReport(m);
   if (m.error) html += '<p class="error">' + esc(m.error) + "</p>";
+  if (m.error_log && m.files.includes("errors.log"))
+    html +=
+      '<p class="' +
+      (m.error_log.entries ? "warn" : "mut") +
+      '">Error log · ' +
+      (m.error_log.entries
+        ? fmt(m.error_log.entries, 0) + (m.error_log.entries === 1 ? " entry" : " entries")
+        : "no errors reported") +
+      ' · <a download href="/api/runs/' +
+      encodeURIComponent(m.id) +
+      '/errors.log">errors.log</a></p>';
   for (const [n, e] of Object.entries(warn)) html += '<p class="warn">' + esc(n + " · " + e) + "</p>";
   if (r.transition_seconds != null)
     html +=

@@ -19,7 +19,9 @@ from ..settings import INTERVAL, YCSB, LabError
 from .mix import OPERATIONS, PRESETS
 
 BRIDGE = Path(__file__).with_name("dbmetron.jar")
-STATUS = re.compile(r"^\S+ \S+ (\d+) sec: (\d+) operations; ([\d.,]+) current ops/sec")
+STATUS = re.compile(
+    r"^\S+ \S+ (\d+) sec: (\d+) operations;(?: ([\d.,]+) current ops/sec)?"
+)
 HIST = re.compile(r"\[([\w-]+): Count=(\d+), ([^\]]+)\]")
 QUANTILES = {
     "Avg": "avg",
@@ -48,11 +50,21 @@ COLUMNS = (
 )
 
 
+def current_rate(match):
+    """YCSB omits the rate until the first operation completes."""
+    return float((match[3] or "0").replace(",", ""))
+
+
+def idle_window(row, seconds, count, goal):
+    """A full window without progress is a stall. After the last operation it is shutdown."""
+    return row["sec"] - seconds >= INTERVAL - 1 and count < goal
+
+
 def parse_status(line, intended, *, allow_zero=False):
     match = STATUS.match(line)
     if not match or (not allow_zero and not int(match[1])):
         return None
-    row = dict(sec=int(match[1]), ops=float(match[3].replace(",", "")), errors=0)
+    row = dict(sec=int(match[1]), ops=current_rate(match), errors=0)
     for name, count, values in HIST.findall(line):
         if name.endswith("-FAILED") and not name.startswith("Intended-"):
             row["errors"] += int(count)
@@ -114,6 +126,8 @@ def props(db, nodes, t, load=False):
         "requestdistribution": t["distribution"],
     }
     if not load:
+        # Sizes the Zipfian key space for inserts. Never a limit on the run.
+        shared["dbmetron.keyspaceoperations"] = t["gb"] * 1_000_000
         mix = t.get("mix") or PRESETS[t["workload"]]
         for op in OPERATIONS:
             shared[op + "proportion"] = round(mix[op] / 100, 4)
@@ -210,9 +224,14 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
         "-db",
         db.binding,
         "-p",
-        "workload=dbmetron.Coverage"
-        if coverage and not load
-        else "workload=site.ycsb.workloads.CoreWorkload",
+        "workload="
+        + (
+            "site.ycsb.workloads.CoreWorkload"
+            if load
+            else "dbmetron.Coverage"
+            if coverage
+            else "dbmetron.Mixed"
+        ),
         "-threads",
         str(threads),
         "-s",
@@ -258,6 +277,7 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
             )
         if not load:
             properties["maxexecutiontime"] = calibration["seconds"]
+            properties["dbmetron.keyspaceoperations"] = calibration["records"]
     for key, value in properties.items():
         args.extend(["-p", f"{key}={value}"])
     return subprocess.Popen(
@@ -337,7 +357,7 @@ def report(line):
         if unit in ("records", "operations"):
             JOB.advance(
                 int(match[2]) + JOB.progress.get("offset", 0),
-                float(match[3].replace(",", "")),
+                current_rate(match),
             )
             p = JOB.progress
             if p.get("time_limit"):
@@ -347,7 +367,7 @@ def report(line):
                     p, seconds=seconds, percent=max(p["percent"], round(timed, 2))
                 )
         elif unit == "seconds":
-            JOB.advance(int(match[1]), float(match[3].replace(",", "")))
+            JOB.advance(int(match[1]), current_rate(match))
 
 
 def load(db, nodes, t, path):
@@ -403,8 +423,11 @@ def load_records(db, nodes, t, path):
                     errors = max(errors, int(m[1]))
                 collect(stats, line)
                 match = STATUS.match(line)
-                if match and int(match[2]) > count:
-                    row = parse_status(line, False, allow_zero=True)
+                row = parse_status(line, False, allow_zero=True) if match else None
+                if row and (
+                    int(match[2]) > count
+                    or idle_window(row, seconds, count, t["gb"] * 1_000_000)
+                ):
                     row.update(
                         phase="load",
                         boundary=0,
@@ -419,7 +442,7 @@ def load_records(db, nodes, t, path):
                 if match and time.monotonic() - last > 30:
                     last = time.monotonic()
                     JOB.say(
-                        f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3]} records/s"
+                        f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3] or 0} records/s"
                     )
         if p.wait() or errors or inserted != t["gb"] * 1_000_000:
             raise LoadFailure(
@@ -513,6 +536,8 @@ class Traffic:
                             JOB.series[-1] if len(JOB.series) > self.start_index else {}
                         )
                         count = int(STATUS.match(line)[2])
+                        if phase == "startup" and not count:
+                            continue  # The client is still connecting.
                         row.update(
                             operations=count - self.operations,
                             interval_s=row["sec"] - prev.get("sec", 0),
@@ -636,7 +661,7 @@ def read_pass(db, nodes, t, path, origin):
                 if row is None:
                     continue
                 current = int(STATUS.match(line)[2])
-                if current <= count:
+                if current <= count and not idle_window(row, last, count, limit):
                     continue
                 row.update(
                     phase="before",

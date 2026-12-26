@@ -140,8 +140,13 @@ class CleanStart(unittest.TestCase):
                     fresh.reset(store, [node], dict(review, keyspaces=[other]))
                 store.update.assert_not_called()
                 self.assertEqual(fresh.reset(store, [node], review), [mine])
-                conn.execute.assert_called_once_with(
-                    "DROP KEYSPACE " + mine, timeout=120
+                # Without this option Cassandra keeps the dropped data on disk.
+                self.assertEqual(
+                    [c.args[0] for c in conn.execute.call_args_list[-2:]],
+                    [
+                        f"ALTER TABLE {mine}.usertable WITH allow_auto_snapshot = false",
+                        "DROP KEYSPACE " + mine,
+                    ],
                 )
                 self.assertEqual(fresh.review(store)["keyspaces"], [])
 

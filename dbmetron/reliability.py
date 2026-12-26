@@ -286,6 +286,18 @@ def investigate(out, meta, nodes, container, marks, phase, exc):
         and bool(getattr(exc, "inserted", 0))
         and phase == "load"
     )
+    for row in evidence["nodes"]:
+        for key, info in row["log"]["events"].items():
+            JOB.problem(
+                "Cassandra log",
+                f"{row['name']} · {key} × {info['count']}"
+                + (
+                    f" · last at {info['last_node_time']} node time"
+                    if info.get("last_node_time")
+                    else ""
+                ),
+                phase,
+            )
     meta["failure_diagnostics"] = evidence
     write_json(out / "failure.json", evidence)
     JOB.say(

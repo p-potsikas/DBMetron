@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from . import __version__, cold, environment, reliability, research, validation
 from .adapters import fresh
+from .errorlog import ErrorLog
 from .job import JOB, Cancelled
 from .metrics import Monitor
 from .remote import net_bytes
@@ -371,7 +372,10 @@ def run(store, t, passwords=None):
                 child.pop("calibration", None)
                 child.update(
                     threads=previous["threads"],
-                    load_threads=previous["load_threads"],
+                    # A Load retry lowers the count for that run only.
+                    load_threads=previous.get(
+                        "planned_load_threads", previous["load_threads"]
+                    ),
                     thread_mode="shared" if "calibration" in t else "manual",
                 )
                 if store.mode == "ip":
@@ -447,6 +451,7 @@ def attempts(store, t, passwords=None):
                         "Dataset ownership changed. Automatic recovery stopped."
                     ) from None
                 t.pop("calibration", None)
+                t.setdefault("planned_load_threads", t["load_threads"])
                 t.update(
                     thread_mode="manual",
                     load_threads=max(1, t["load_threads"] // 2),
@@ -478,6 +483,27 @@ def attempts(store, t, passwords=None):
             passwords.clear()
 
 
+def failed_operations(out, meta, nodes, container, marks):
+    """Failed requests are a result, not a reason to discard a run. Record and explain them."""
+    phase = next(
+        (r["phase"] for r in JOB.series if r["phase"] != "load" and r.get("errors")),
+        None,
+    )
+    if phase is None:
+        return
+    before = meta["result"].get("phases", {}).get("before", {})
+    if before.get("errors") and before["errors"] >= before.get("operations", 0):
+        raise LabError("Every measured operation failed. See failure diagnostics.")
+    failed = sum(r.get("errors", 0) for r in JOB.series if r["phase"] != "load")
+    JOB.say(f"{failed:,} operations failed. The run continues and reports them.")
+    try:
+        reliability.investigate(out, meta, nodes, container, marks, phase, None)
+    except Cancelled:
+        raise
+    except Exception:
+        JOB.say("Failure diagnostics incomplete. The measurements are preserved.")
+
+
 def run_one(store, t, passwords=None):
     JOB.timer = RunTimer(t)
     cfg = store.config()
@@ -488,6 +514,7 @@ def run_one(store, t, passwords=None):
     out = store.runs / run_id
     out.mkdir()
     JOB.run_id = run_id
+    JOB.errorlog = ErrorLog(out, run_id)
     JOB.step("Preparing experiment", 0, 0)
     monitoring = store.mode == "managed" or bool(cfg["cluster"].get("ssh_user"))
     meta = dict(
@@ -633,15 +660,8 @@ def run_one(store, t, passwords=None):
             marks = reliability.cursors(nodes, db.container, monitoring)
             active_phase = "before"
         measure(store, nodes, peer, t, meta, out, origin)
-        if active_phase and any(
-            r.get("errors") for r in JOB.series if r["phase"] != "load"
-        ):
-            active_phase = next(
-                r["phase"]
-                for r in JOB.series
-                if r["phase"] != "load" and r.get("errors")
-            )
-            raise LabError("YCSB reported failed operations. See failure diagnostics.")
+        if active_phase:
+            failed_operations(out, meta, nodes, db.container, marks)
         active_phase = None
         if strict:
             validation.coverage(out, meta, report, "before")
@@ -664,6 +684,7 @@ def run_one(store, t, passwords=None):
         raise
     except Exception as exc:
         meta.update(status="error", error=str(exc))
+        JOB.problem("DBMetron", exc)
         if active_phase:
             try:
                 if (
@@ -701,6 +722,7 @@ def run_one(store, t, passwords=None):
             ended=utc(),
             elapsed_s=JOB.timer.elapsed(),
             active_after=store.state()["active"],
+            error_log=JOB.errorlog.close(),
         )
         write_json(out / "run.json", meta)
         JOB.phase = "finish"

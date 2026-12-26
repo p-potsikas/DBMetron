@@ -425,7 +425,7 @@ Open **Experiment → YCSB workload** to choose a YCSB CoreWorkload preset or a 
 | E | 95% short scans, 5% inserts | Zipfian |
 | F | 50% reads, 50% read-modify-write transactions | Zipfian |
 
-Selecting a preset resets **Key distribution** to the value shown above. Choose **Uniform** explicitly to reproduce older uniform runs. The dashboard also supports Zipfian and Latest. Workload E draws scan lengths uniformly from 1 to 100 records.
+Selecting a preset resets **Key distribution** to the value shown above. Choose **Uniform** explicitly to reproduce older uniform runs. The dashboard also supports Zipfian and Latest. For mixes with inserts, the Zipfian key space is sized from the dataset, so every execution mode uses the same distribution. Do not pool Zipfian insert runs with those recorded by v0.19.0 or earlier. Workload E draws scan lengths uniformly from 1 to 100 records.
 
 **Custom** accepts read, update, insert, scan and read-modify-write percentages with up to two decimal places. They must total 100%. For example, enter 35, 20, 10, 10 and 25 respectively. With scans enabled, set the upper bound between 1 and 10,000 records. **Save custom mix** remembers one mix and distribution in the current browser. Each run stores its actual mix independently in `run.json`. Both calibration and measurement use that mix.
 
@@ -440,7 +440,7 @@ Every **Run experiment** starts with a clean benchmark dataset. The controller v
 - **Run calibration only** leaves the experiment dataset in place. Host recordings and node joins do not run calibration or reset the dataset.
 
 > [!WARNING]
-> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, untracked data, old snapshots in IP mode and operating system caches may remain. A fresh dataset does not guarantee an empty disk or cold caches.
+> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, untracked data, snapshots left by earlier versions and operating system caches may remain. A fresh dataset does not guarantee an empty disk or cold caches.
 
 ## Automatic thread calibration
 
@@ -485,10 +485,14 @@ Enabled by default in the dashboard. The regular five samples rank the candidate
 
 1. Use **Infrastructure → Verify all metrics** to inspect free space on the Cassandra data filesystem. The local JMX helper discovers the configured data directories on each node. A preflight before each reset compares the least available data filesystem per node with twice the logical volume multiplied by the replication factor and divided by node count. The estimate assumes even placement and reserves room for compaction. Snapshots, commit logs, index growth and placement skew may require more space.
 2. **Low** stops the attempt before the next write stage. **Watch** signals a larger possible calibration footprint. DBMetron accounts for accumulated trial writes, rechecks if the budget would be exceeded and checks again after calibration. **Unknown** appears when SSH, local JMX or filesystem access is unavailable. Strict mode stops on unknown capacity. Standard mode warns and permits CQL-only use.
-3. **Experiment → Start conditions → Automatic Load Recovery** is off by default. Enabling it authorizes up to two new attempts after partial YCSB insert failures. For example, a failed Load with 128 threads can retry at 64 and then 32. Each retry confirms dataset ownership and table identity, removes only the incomplete benchmark dataset, and loads from the beginning. No in-place resume or change to Benchmark threads is performed. Successful retry counts carry forward within a non-strict series. API clients must set both `load_recovery` and `confirm_recovery` to true.
+3. **Experiment → Start conditions → Automatic Load Recovery** is off by default. Enabling it authorizes up to two new attempts after partial YCSB insert failures. For example, a failed Load with 128 threads can retry at 64 and then 32. Each retry confirms dataset ownership and table identity, removes only the incomplete benchmark dataset, and loads from the beginning. No in-place resume or change to Benchmark threads is performed. A reduced count applies to that run only. The next run in the series starts again with the planned count, and may need its own retry. Series statistics exclude Load measurements taken with a reduced count. API clients must set both `load_recovery` and `confirm_recovery` to true.
 4. Each attempt keeps its own ID, logs, metrics and outcome. The next attempt records `test.retry_of`. Cancellation, Run failures, no confirmed inserts, changed ownership, known storage failures, out-of-memory events and non-timeout driver errors other than overload stop recovery. Strict mode disables it. Failed attempts are excluded from completed-run summaries.
 
 ### Failure diagnostics
+
+Failed operations in the Run phase do not discard the measurement. The run completes, reports its error count and percentage, and the series continues. A run fails when every measured operation failed, or in Full Dataset Coverage when any read failed. Failed inserts still stop the Load phase, because the dataset would be incomplete.
+
+Each run has its own `errors.log`. It collects failed operations per YCSB interval, driver exceptions, interrupted host monitoring, Cassandra log events and the error that stopped the run. Identical consecutive entries are counted once.
 
 Expand the attempt in **Results** and open **Failure diagnostics**. Review the driver exception types, observed insert totals, nearby node metrics, Cassandra event counts and suggested checks. Download `failure.json` for the evidence and the phase log for the driver details. The Java helper captures up to 32 exceptions per YCSB process with available acknowledgement counts, consistency and write type. It omits record keys, values and raw exception messages. Older logs cannot recover missing driver exceptions.
 
@@ -496,7 +500,7 @@ SSH monitoring uses read-only log access under the existing account. Native node
 
 **Planning time.** A full Research benchmark sweep at 60 seconds takes 13 × 5 × 60 seconds, or 65 minutes, before loading and startup. Increase the timeout or narrow the search if the dashboard warns about the expected duration. **Run calibration only** preserves the current experiment dataset. **Run experiment** removes the confirmed previous data before calibration, even if calibration later times out.
 
-Watch **Throughput by thread count** in **Monitor**. Each line shows median operations per second for one phase. Hollow markers indicate incomplete sample sets. The live rate comes from YCSB status updates and does not determine the winner. Open **Results** to review the chart, selected counts, sample sizes and any configured fallback. DBMetron attempts to drop its temporary `dbmetron_tune_*` keyspace on completion, failure, timeout or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. Cassandra snapshots may retain data after a drop.
+Watch **Throughput by thread count** in **Monitor**. Each line shows median operations per second for one phase. Hollow markers indicate incomplete sample sets. The live rate comes from YCSB status updates and does not determine the winner. Open **Results** to review the chart, selected counts, sample sizes and any configured fallback. DBMetron attempts to drop its temporary `dbmetron_tune_*` keyspace on completion, failure, timeout or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. On versions with the `allow_auto_snapshot` table option, 4.1 and later, DBMetron disables the automatic snapshot of its own tables before dropping them. Older versions may retain data after a drop until you clear the snapshots with nodetool.
 
 ### Cold start
 
@@ -549,6 +553,10 @@ Select one or more finished runs and click **Export Excel**. The controller buil
 
 When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. For size sweeps, **Size N Load** and **Size N Run** contain editable scatter charts against numeric GB values and memory ratios. For series, **Repetitions** summarizes the selected completed runs only. **Performance** includes measured duration, stop reason and normalized costs. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
 
+### Delete results
+
+Select one or more runs in **Results**, click **Delete selected** and confirm the list. This permanently removes the run directories with their logs and CSV files from the controller. It does not remove data from the database nodes. Deletion is unavailable while a job runs. Export anything you need first.
+
 ### Saved files
 
 The controller saves each run under `labdata/runs/<run_id>/` by default. The dashboard also provides individual downloads.
@@ -564,6 +572,7 @@ The controller saves each run under `labdata/runs/<run_id>/` by default. The das
 | `load.log` | Raw output from a fresh dataset load |
 | `calibration.csv` | Per-trial throughput, latency, thread count, early and late rates for stability checks, and outcome |
 | `failure.json` | Load or Run failure evidence, driver exception types, per-node peak signals and log summaries when available |
+| `errors.log` | Reported errors of the run in time order, with phase and source. States when no errors were reported |
 | `warmup.log` | Separate warmup output for Operation-based and Hybrid runs when enabled |
 | `calibration.log` | YCSB output from automatic calibration. Standalone calibration uses `ycsb.log`. |
 
