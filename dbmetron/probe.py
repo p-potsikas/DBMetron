@@ -21,6 +21,8 @@ def interface(ip):
 
 
 def get_group(container):
+    if not container:
+        return None
     try:
         pid = subprocess.check_output(
             ["docker", "inspect", "-f", "{{.State.Pid}}", container],

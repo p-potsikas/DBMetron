@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DBMetron • Σε κάθε κόμβο, Ubuntu 24.04. Δεν διαμορφώνει δίσκους.
+# Run on each managed Ubuntu 24.04 host. This script does not format disks.
 set -euo pipefail
 DATA="${1:-/data}"
 sudo apt-get update
@@ -11,5 +11,5 @@ echo "vm.max_map_count=1048575" | sudo tee /etc/sysctl.d/99-cassandra.conf >/dev
 sudo sysctl --system >/dev/null
 sudo mkdir -p "$DATA"
 findmnt -T "$DATA"
-echo "Έλεγξε παραπάνω ότι το $DATA είναι στο M.2. Αποσυνδέσου και ξανασυνδέσου για να ισχύσει το docker group."
-echo "Το swap έκλεισε μέχρι την επόμενη επανεκκίνηση. Για μόνιμα, βγάλε τη γραμμή swap από το /etc/fstab."
+echo "Verify that $DATA is on the intended disk. Sign out and back in to activate Docker group membership."
+echo "Swap is disabled until reboot. To disable it permanently, review the swap entry in /etc/fstab."

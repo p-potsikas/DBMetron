@@ -16,7 +16,7 @@ class Adapter(ABC):
     node_fields: ClassVar[dict] = {}
     test_fields: ClassVar[dict] = {}
     dataset_fields = ("gb",)
-    actions: ClassVar[dict] = {"none": "Χωρίς αλλαγή"}
+    actions: ClassVar[dict] = {"none": "No change"}
     hint = ""
     seed = False
 
@@ -59,13 +59,37 @@ class Adapter(ABC):
         self.settle(nodes)
 
     def stage(self, peer, cluster):
-        raise LabError("Δεν υποστηρίζεται προσθήκη")
+        raise LabError("This database does not support adding nodes.")
 
     def leave(self, peer):
-        raise LabError("Δεν υποστηρίζεται αφαίρεση")
+        raise LabError("This database does not support removing nodes.")
 
     def cleanup(self, nodes, test):
         return {}
 
     def estimate(self, test, count):
         return ""
+
+
+class EndpointAdapter(Adapter):
+    """Connection contract for an existing cluster controlled by its operator."""
+
+    container = ""
+    protocol: str
+    default_port: int
+    namespace_label: str
+
+    @abstractmethod
+    def identify(self, nodes):
+        """Return verified endpoint metadata in input order."""
+        ...
+
+    @abstractmethod
+    def select_dataset(self, test, previous):
+        """Select an isolated dataset, never trusting a name from a request."""
+        ...
+
+    def forbidden(self, *args, **kwargs):
+        raise LabError("Cluster management is disabled in IP mode.")
+
+    launch = stop = wipe = forbidden

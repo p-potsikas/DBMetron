@@ -58,7 +58,7 @@ def launch(n, seed, c):
 
 
 def wait_ready(n, timeout):
-    """Ελαφρύς έλεγχος από τα logs, για να μην επιβαρύνει τη μέτρηση."""
+    """Check readiness in the logs to minimize measurement overhead."""
     end = time.monotonic() + timeout
     q = (
         f"docker inspect -f '{{{{.State.Running}}}}' {NAME}; "
@@ -67,20 +67,20 @@ def wait_ready(n, timeout):
     while time.monotonic() < end:
         out = sh(n, q, 60, check=False)
         if STREAM_FAIL in out:
-            raise LabError(f"{n['name']}: απέτυχε το streaming, δες docker logs {NAME}")
+            raise LabError(f"{n['name']} • Streaming failed. Check docker logs {NAME}.")
         if READY in out and "true" in out:
             return
         if "true" not in out:
             tail = sh(n, f"docker logs --tail 8 {NAME} 2>&1", 30, check=False)
-            raise LabError(f"{n['name']}: ο container σταμάτησε.\n{tail[-700:]}")
+            raise LabError(f"{n['name']} • The container stopped.\n{tail[-700:]}")
         JOB.sleep(3)
-    raise LabError(f"{n['name']}: δεν ήταν έτοιμος σε {timeout} s")
+    raise LabError(f"{n['name']} • The node was not ready after {timeout} s.")
 
 
 def throttle(n, cluster):
     m = cluster["stream_mib"]
     nodetool(n, f"setstreamthroughput -m {m}")
-    nodetool(n, f"setstreamthroughput -e {m}")  # zero-copy, ξεχωριστό όριο
+    nodetool(n, f"setstreamthroughput -e {m}")  # Zero-copy streaming has its own limit.
 
 
 def compactions(n):
@@ -88,7 +88,7 @@ def compactions(n):
     m = re.search(r"pending tasks[ \t]*:?[ \t]*(\d+)", out, re.IGNORECASE)
     if not m:
         raise LabError(
-            f"{n['name']} • άγνωστη μορφή nodetool compactionstats: {out[:210]}"
+            f"{n['name']} • Unrecognized nodetool compactionstats output. {out[:210]}"
         )
     return int(m.group(1))
 
@@ -101,12 +101,11 @@ def wait_compactions(nodes, timeout=14400):
             return
         if c != last:
             JOB.say(
-                "Compactions σε εκκρεμότητα: "
-                + ", ".join(f"{k}={v}" for k, v in c.items())
+                "Pending compactions • " + ", ".join(f"{k}={v}" for k, v in c.items())
             )
             last = c
         JOB.sleep(10)
-    raise LabError("Οι compactions δεν τελείωσαν στον χρόνο που δόθηκε")
+    raise LabError("Timed out waiting for compactions to finish.")
 
 
 class Cassandra(Adapter):
@@ -120,47 +119,49 @@ class Cassandra(Adapter):
     container = NAME
     legacy_layout = True
     seed = True
-    hint = "Ο πρώτος κόμβος είναι ο seed. Τα δεδομένα αποθηκεύονται στον υποφάκελο cassbench."
+    hint = "The first node is the seed. Each host stores its data in the cassbench subdirectory."
     cluster_fields: ClassVar[dict] = {
-        "name": string("Όνομα cluster", "rebalance", r"[A-Za-z0-9_-]{1,40}"),
-        "version": string("Έκδοση Cassandra", "5.0", r"[0-9][A-Za-z0-9._-]{0,30}"),
-        "num_tokens": number("Tokens ανά κόμβο", 16, 1, 256),
-        "stream_mib": number("Streaming (MiB/s, 0 = χωρίς όριο)", 24, 0, 10000),
+        "name": string("Cluster name", "rebalance", r"[A-Za-z0-9_-]{1,40}"),
+        "version": string("Cassandra version", "5.0", r"[0-9][A-Za-z0-9._-]{0,30}"),
+        "num_tokens": number("Tokens per node", 16, 1, 256),
+        "stream_mib": number("Streaming limit (MiB/s, 0 = unlimited)", 24, 0, 10000),
     }
     node_fields: ClassVar[dict] = {"heap_gb": number("Heap (GiB)", 8, 1, 128)}
     test_fields: ClassVar[dict] = {
         "rf": number("Replication factor", 1, 1, 5),
         "cl": choice("Consistency", "ONE", {k: k for k in ("ONE", "QUORUM", "ALL")}),
-        "compression": flag("Συμπίεση LZ4"),
-        "cleanup": flag("Cleanup μετά την προσθήκη", True),
+        "compression": flag("LZ4 compression"),
+        "cleanup": flag("Run cleanup after adding a node", True),
     }
     actions: ClassVar[dict] = {
-        "none": "Χωρίς αλλαγή",
-        "add": "Προσθήκη κόμβου",
-        "remove": "Αφαίρεση κόμβου",
+        "none": "No change",
+        "add": "Add a node",
+        "remove": "Remove a node",
     }
     dataset_fields = ("gb", "rf", "compression")
 
     def validate_node(self, node):
         if node["heap_gb"] >= node["mem_gb"]:
             raise LabError(
-                f"{node['name']} • το heap πρέπει να είναι μικρότερο από τη RAM"
+                f"{node['name']} • Set the JVM heap below the container memory limit."
             )
 
     def validate_test(self, test, active):
         if test["action"] == "remove" and test["node"] == active[0]:
-            raise LabError("Ο πρώτος κόμβος είναι ο seed. Διάλεξε άλλον.")
+            raise LabError("The first node is the seed. Choose a different node.")
         if len(active) - (test["action"] == "remove") < test["rf"]:
             raise LabError(
-                f"RF={test['rf']} απαιτεί τουλάχιστον {test['rf']} κόμβους σε κάθε φάση"
+                f"RF={test['rf']} requires at least {test['rf']} nodes in every phase."
             )
 
     def estimate(self, t, count):
         size = t["gb"] * t["rf"]
-        msg = f"Περίπου {size / count:.2f} GB ανά κόμβο πριν από συμπίεση και overhead."
+        msg = f"Estimated data per node is {size / count:.2f} GB before compression and storage overhead."
         if t["action"] != "none":
             moved = size / (count + (t["action"] == "add"))
-            msg += f" Θεωρητική μετακίνηση {moved:.2f} GB με ομοιόμορφη κατανομή."
+            msg += (
+                f" With an even distribution, approximately {moved:.2f} GB would move."
+            )
         return msg
 
     launch = staticmethod(launch)
@@ -184,7 +185,7 @@ class Cassandra(Adapter):
         )
         if actual != {n["ip"]: "UN" for n in nodes}:
             raise LabError(
-                "Η σύνθεση δεν συμφωνεί με το nodetool status. Έλεγξε ότι όλα τα μέλη εμφανίζονται ως UN."
+                "The configured topology differs from nodetool status. Check that every expected node reports UN."
             )
         if test["action"] != "remove":
             return
@@ -198,7 +199,7 @@ class Cassandra(Adapter):
             if line.strip().startswith("{")
         ]
         if not rows:
-            raise LabError("Απέτυχε ο έλεγχος replication των keyspaces.")
+            raise LabError("Could not verify replication settings for the keyspaces.")
         remaining = len(nodes) - 1
         for row in rows:
             name = row["keyspace_name"]
@@ -210,15 +211,15 @@ class Cassandra(Adapter):
                 rf = int(strategy["replication_factor"].split("/")[0])
                 if rf > remaining:
                     raise LabError(
-                        f"Η αφαίρεση θα άφηνε {remaining} κόμβους. Το keyspace {name} απαιτεί RF={rf}. Ξεκίνα με τουλάχιστον {rf + 1} κόμβους."
+                        f"Removal would leave {remaining} nodes. Keyspace {name} requires RF={rf}. Start with at least {rf + 1} nodes."
                     )
 
     def stage(self, peer, cluster):
         if not dir_empty(peer):
             raise LabError(
-                f"{peer['name']} • βρέθηκαν παλιά δεδομένα. Έλεγξε τον κόμβο πριν από καθαρισμό."
+                f"{peer['name']} • The data directory is not empty. Check its contents before wiping the node."
             )
-        JOB.say(f"Λήψη image στον {peer['name']} πριν αρχίσει το πείραμα")
+        JOB.say(f"Pulling the Cassandra image on {peer['name']} before the experiment")
         sh(peer, f"docker pull -q cassandra:{cluster['version']}", 1800)
 
     def leave(self, peer):
@@ -249,7 +250,7 @@ class Cassandra(Adapter):
 
     def prepare(self, nodes, t):
         n0 = nodes[0]
-        JOB.say(f"Δημιουργία keyspace, RF={t['rf']}")
+        JOB.say(f"Creating the ycsb keyspace with RF={t['rf']}")
         comp = (
             "{'class':'LZ4Compressor'}" if t["compression"] else "{'enabled':'false'}"
         )
@@ -268,8 +269,8 @@ class Cassandra(Adapter):
             free = int(re.sub(r"\D", "", out) or 0)
             if free < need:
                 raise LabError(
-                    f"{n['name']}: ελεύθερα {free} GB, χρειάζονται περίπου {need:.0f} GB "
-                    "(δεδομένα + χώρος για compaction)"
+                    f"{n['name']} • {free} GB free. Approximately {need:.0f} GB required "
+                    "(data and compaction space)."
                 )
         # Perform disk checks before replacing the benchmark keyspace.
         cql("DROP KEYSPACE IF EXISTS ycsb;")
@@ -290,7 +291,7 @@ class Cassandra(Adapter):
 
     def cleanup(self, nodes, test):
         if test["cleanup"] and test["action"] == "add":
-            JOB.say("Cleanup στους αρχικούς κόμβους")
+            JOB.say("Running cleanup on the original nodes")
             start = time.monotonic()
             for n in nodes:
                 nodetool(n, "cleanup ycsb", 86400)

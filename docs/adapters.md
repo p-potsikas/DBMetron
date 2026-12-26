@@ -1,49 +1,79 @@
-# Προσθήκη μιας βάσης στο DBMetron
+# Adding a database adapter
 
-Το κοινό πρωτόκολλο αφορά βάσεις με YCSB binding και τους συνδυασμούς read/update των workloads A, B και C. Στην παρούσα έκδοση είναι εγγεγραμμένη μόνο η Cassandra. Το κοινό περιβάλλον είναι Linux, Docker, SSH και IPv4. Για βάση χωρίς αντίστοιχο YCSB binding θα χρειαστεί πρώτα υλοποίηση συμβατού οδηγού φορτίου.
+DBMetron uses one experiment runner for database engines that support YCSB read and update workloads A, B, and C. Apache Cassandra is the only engine included in this release. To integrate another engine, start with a compatible YCSB binding. The binding must support loading data, reporting successful inserts, and measuring reads and updates.
 
-## Τι βρίσκεται πού
+## Component map
 
-| Αρχείο μέσα στο `dbmetron/` | Ευθύνη |
-|---|---|
-| `adapters/base.py` | Συμβόλαιο `Adapter` |
-| `adapters/cassandra.py` | CQL, nodetool, seed, RF, consistency, ειδικά πεδία και εκκίνηση της Cassandra |
-| `adapters/__init__.py` | Ρητή λίστα επιτρεπόμενων υλοποιήσεων |
-| `settings.py` | Έλεγχος τιμών, διαδρομές και αποθήκευση κατάστασης |
-| `api.py` και `web/` | HTTP API και φόρμες που δημιουργούνται από τα πεδία του adapter |
-| `job.py`, `remote.py`, `cluster.py` | Αποκλειστική εργασία, SSH, διαχείριση σύνθεσης |
-| `experiment.py` | Φάσεις, μετάβαση, αναγνωριστικό εκτέλεσης και εξαγωγή |
-| `workloads/ycsb.py` | Κοινό φορτίο, ρυθμοί, καθυστερήσεις και στατιστικά |
-| `probe.py`, `metrics.py` | Ανάγνωση μετρητών Linux και cgroup v2, διαφορές και χρονικά σταθμισμένες συνόψεις |
+All paths in this table are relative to the `dbmetron/` Python package.
 
-## Διαδικασία ενσωμάτωσης
+| Module | Responsibility |
+| --- | --- |
+| `adapters/base.py` | `Adapter` and `EndpointAdapter` interfaces |
+| `adapters/__init__.py` | Explicit registry of trusted implementations |
+| `adapters/cassandra.py` | Managed Cassandra containers, CQL, nodetool, seed selection, replication, and consistency |
+| `adapters/cassandra_ip.py` | CQL identity checks, isolated keyspaces, and YCSB connection settings for an existing cluster |
+| `connections.py` | IPv4 address parsing, port validation, optional SSH checks, and saved connection profiles |
+| `settings.py` | Field definitions, validation, paths, and persisted state |
+| `api.py` and `web/` | HTTP endpoints and forms generated from the adapter's field definitions |
+| `job.py`, `remote.py`, `cluster.py` | Single-job scheduling, SSH commands, and cluster operations |
+| `experiment.py` | Measurement phases, topology changes, run identifiers, and exports |
+| `workloads/ycsb.py` | Workload generation, process management, interval parsing, and phase statistics |
+| `probe.py`, `metrics.py` | Linux and cgroup v2 counters, sample differences, and time-weighted summaries |
 
-1. Δημιούργησε αρχείο `dbmetron/adapters/<key>.py` με υποκλάση του `Adapter`. Διάλεξε σταθερό `key` με μικρά λατινικά γράμματα, αριθμούς και κάτω παύλα, περιγραφικό `label`, μοναδικό όνομα `container` και πλήρες όνομα Java class στο `binding`. Άφησε το `legacy_layout=False` για απομονωμένα αρχεία `labdata/engines/<key>/`. Η Cassandra διατηρεί το ιστορικό layout.
-2. Δήλωσε τα πρόσθετα πεδία στα `cluster_fields`, `node_fields` και `test_fields` με `number`, `choice`, `string` και `flag` από το `settings.py`. Το `GET /api/engines` δίνει αυτόματα τις αντίστοιχες φόρμες στο UI. Διάλεξε μοναδικά ονόματα που δεν επικαλύπτουν κοινά πεδία ή HTML ids. Περιορισμοί που εξαρτώνται από δύο ή περισσότερες τιμές ελέγχονται στις `validate_node` και `validate_test`.
-3. Όρισε στο `dataset_fields` όσα πεδία αλλάζουν την ήδη φορτωμένη βάση. Συμπερίλαβε το `gb`. Η αλλαγή οποιασδήποτε από αυτές τις τιμές προκαλεί νέο αίτημα επιβεβαίωσης φόρτωσης.
-4. Υλοποίησε τα υποχρεωτικά hooks του πίνακα. Για αρχική υποστήριξη σταθερής σύνθεσης κράτησε μόνο την ενέργεια `none`. Χρησιμοποίησε `JOB.say` για το ημερολόγιο, `JOB.sleep` ή `JOB.checkpoint` στις αναμονές και `LabError` για σφάλματα που χρειάζεται να δει ο χειριστής.
-5. Αποσυμπίεσε το αντίστοιχο πακέτο στο `ycsb/<key>/` με υποφακέλους `lib/` και `workloads/`. Αν απουσιάζει ο ειδικός φάκελος, γίνεται αναζήτηση στην κοινή ρίζα YCSB. Κράτησε ανεξάρτητες εγκαταστάσεις όταν οι drivers απαιτούν διαφορετικές εκδόσεις βιβλιοθηκών.
-6. Στο `dbmetron/adapters/__init__.py` πρόσθεσε το import και το instance στην πλειάδα του `ADAPTERS`. Διατήρησε την Cassandra πρώτη για συμβατότητα με τα παλιά αρχεία. Με επανεκκίνηση εμφανίζεται η επιλογή βάσης. Το UI περνά `?engine=<key>` στα σχετικά αιτήματα.
-7. Πρόσθεσε δοκιμές και εκτέλεσε την ίδια σειρά φορτίων με ελεγχόμενο μικρό dataset. Έλεγξε τη συμπεριφορά των ανεπιτυχών λειτουργιών του binding. Το `tests/test_dbmetron.py` περιέχει μια δοκιμαστική υλοποίηση `Stub` αποκλειστικά για ελέγχους χωρίς πραγματικούς κόμβους.
+## Managed clusters
 
-## Ελάχιστο συμβόλαιο
+1. Create a subclass of `Adapter` in `dbmetron/adapters/<key>.py`. Choose a stable lowercase `key` using letters, digits, and underscores. Provide a display `label`, a unique `container` name, and a fully qualified Java class name in `binding`. Leave `legacy_layout=False` to isolate the engine's settings in `labdata/engines/<key>/`. Managed Cassandra retains the original directory layout.
+2. Define `cluster_fields`, `node_fields`, and `test_fields` with the `number`, `choice`, `string`, and `flag` helpers from `settings.py`. Use unique field identifiers that avoid existing shared fields and HTML IDs. Implement cross-field constraints in `validate_node` and `validate_test`.
+3. Include `gb` and every parameter that invalidates a loaded dataset in `dataset_fields`. A changed signature triggers a request to confirm a new data load.
+4. Implement the required methods below. For an initial fixed-topology implementation, leave `actions` at its default value of `none`. Use `JOB.say` for progress, `JOB.sleep` or `JOB.checkpoint` for cancellable waits, and `LabError` for operator-facing errors.
+5. Extract the binding distribution to `ycsb/<key>/` with its `lib/` and `workloads/` directories. The runner falls back to the shared YCSB root when there is no engine-specific `lib/` directory. Separate dependency trees help prevent driver version conflicts.
+6. Import the class and add an instance to `ADAPTERS` in `dbmetron/adapters/__init__.py`. Keep Cassandra first for compatibility with existing results. Restart the controller and check `GET /api/engines`. The dashboard uses that response to populate the database selector and configuration forms.
+7. Test a small dataset with each workload. Check failure reporting and confirm the binding's insert counts match the intended record count. The `Stub` class in [test_dbmetron.py](../tests/test_dbmetron.py) demonstrates offline testing.
 
-| Μέθοδος | Συμπεριφορά |
-|---|---|
-| `launch(node, seed, cluster)` | Ξεκινά έναν κόμβο με τις ρυθμίσεις CPU, RAM, δικτύου και τον δικό του υποφάκελο |
-| `stop(node)` | Σταματά με διατήρηση δεδομένων |
-| `status(node)` | Επιστρέφει κείμενο με την κατάσταση του cluster |
-| `wipe(node, cluster)` | Περιορίζει τη διαγραφή στον αποκλειστικό υποφάκελο αυτής της βάσης |
-| `prepare(nodes, test)` | Δημιουργεί το schema που περιμένει το binding και ελέγχει τις προϋποθέσεις φόρτωσης |
-| `properties(nodes, test)` | Επιστρέφει μόνο τις ιδιότητες σύνδεσης και τις ειδικές παραμέτρους του binding |
+### Required methods
 
-Ο κοινός κώδικας διαχειρίζεται τον όγκο, τα πεδία ανά εγγραφή, τα ποσοστά read/update, την κατανομή, τα threads, το target, τα χρονικά διαστήματα και τη μέθοδο υπολογισμού των μετρικών. Απορρίπτει απόπειρα αντικατάστασης κοινής ιδιότητας μέσα από το `properties`. Η λειτουργία φόρτωσης επαληθεύει τον αριθμό `[INSERT], Return=OK` πριν καταγράψει το dataset ως διαθέσιμο.
+| Method | Expected behavior |
+| --- | --- |
+| `launch(node, seed, cluster)` | Start a node with the configured CPU, memory, network, and data directory. |
+| `stop(node)` | Stop the database while retaining its data. |
+| `status(node)` | Return the cluster status for display and export. |
+| `wipe(node, cluster)` | Restrict deletion to the engine's dedicated data subdirectory. |
+| `prepare(nodes, test)` | Check load prerequisites and create the schema expected by the binding. |
+| `properties(nodes, test)` | Return connection properties and engine-specific binding options. |
 
-## Πρόσθετα hooks
+The shared runner owns record count, field sizes, read and update ratios, key distribution, thread counts, target throughput, reporting intervals, and metric definitions. It rejects conflicting properties. A load succeeds only when the process exits successfully, the successful insert count matches the requested number of records, and no insert failures are reported.
 
-- `preflight`, `image`, `ready`, `tune`, `loaded`, `settle` και `estimate` καλύπτουν έλεγχο σύνθεσης, καταγραφή έκδοσης, αναμονές, ειδικές ρυθμίσεις και εκτίμηση χώρου.
-- Για προσθήκη δήλωσε `add` στο `actions`, υλοποίησε `stage` και έλεγξε ότι `launch` και `ready` χειρίζονται την είσοδο σε υπάρχον cluster. Το `cleanup` μπορεί να επιστρέψει επιπλέον πεδία για τη σύνοψη, χωρίς να αλλάζει το κοινό σχήμα.
-- Για αφαίρεση δήλωσε `remove` και υλοποίησε `leave`. Η μέθοδος πρέπει να επιστρέφει μετά την κανονική έξοδο του κόμβου. Η εφαρμογή καλεί `stop` μετά τη μέτρηση.
-- Το `seed=True` αφαιρεί τον πρώτο κόμβο από τις επιλογές αφαίρεσης του UI. Εφάρμοσε τον ίδιο περιορισμό στο `validate_test`.
+### Optional behavior
 
-Οι adapters είναι έμπιστος κώδικας του project. Χρησιμοποίησε αυστηρό έλεγχο τιμών για ονόματα, διαδρομές και παραμέτρους. Μην περνάς μυστικά στη γραμμή εντολών του YCSB ή στα αποθηκευμένα πεδία. Το `run.json` και η έξοδος του YCSB είναι διαθέσιμα για λήψη.
+- Use `preflight`, `image`, `ready`, `tune`, `loaded`, `settle`, and `estimate` for topology checks, version capture, readiness, tuning, and storage estimates.
+- To support joining, register `add` in `actions`, implement `stage`, and make sure `launch` and `ready` handle an existing cluster. The optional `cleanup` hook can return additional summary fields.
+- To support removal, register `remove` and implement `leave`. Return once the node has completed its normal departure. The runner calls `stop` after measurement.
+- If the first node is a protected seed, set `seed=True` and enforce the same restriction in `validate_test` that the dashboard applies to the target selector.
+
+## Existing clusters by IP
+
+An `EndpointAdapter` and `IPStore` use the same workload generator, measurement windows, collector, and exports. The base class blocks `launch`, `stop`, and `wipe`. Keep the topology action set to `none`.
+
+Register the implementation in `IP_ADAPTERS` under the same key used by `ADAPTERS`. Declare `protocol`, `default_port`, and `namespace_label`. Use [ExistingCassandra](../dbmetron/adapters/cassandra_ip.py) as a reference.
+
+- `identify(nodes)` verifies each endpoint and its cluster membership. Return one entry per address in input order with `host_id`, `cluster_name`, `version`, `datacenter`, and `known_nodes`.
+- `preflight(nodes, test, status)` rechecks node identities before any benchmark writes.
+- `select_dataset(test, previous)` chooses a reusable dataset or generates an isolated name. Include the dataset identifier in `dataset_fields`. Keep control of namespace selection on the server.
+- `prepare` creates the benchmark schema. `properties` supplies the driver with the addresses, port, and dataset name.
+
+### Connection API
+
+Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mode=managed` for compatibility. The dashboard initially selects IP mode on a new browser.
+
+| Request | Purpose |
+| --- | --- |
+| `POST /api/connect` | Validate `ips`, a shared `port`, and an optional `ssh_user`. The response contains a new `profile` identifier. |
+| `POST /api/plan` | Submit the profile and experiment settings to inspect the estimate and whether a load is required. |
+| `POST /api/test` | Submit the same profile and experiment settings. Include `confirm_load: true` only after reviewing and accepting a load. |
+| `GET /api/job` | Read progress, current phase, recent samples, and the active run ID. |
+
+A successful reconnection invalidates older profile identifiers. Refresh stale forms before starting a job. IP mode stores its configuration and dataset state in `labdata/engines/<key>/ip/`.
+
+Review adapter code before registration. Validate names, paths, and command arguments, and keep credentials out of YCSB arguments and saved configuration fields. Operators can download the run metadata and process logs.
+
+[Back to README](../README.md) · [Measurement protocol](measurements.md)

@@ -35,7 +35,7 @@ class Job:
     def start(self, engine, title, fn, *args):
         with self.lock:
             if self.busy():
-                raise LabError("Τρέχει ήδη άλλη εργασία")
+                raise LabError("A job is already running.")
             self.cancelled.clear()
             self.title, self.status, self.phase, self.engine = (
                 title,
@@ -48,15 +48,15 @@ class Job:
             def run():
                 try:
                     fn(*args)
-                    self.say("Ολοκληρώθηκε.")
+                    self.say("Completed.")
                     self.status = "done"
                 except Cancelled:
                     self.say(
-                        "Ακυρώθηκε. Έλεγξε το cluster. Ενέργειες που ξεκίνησαν ήδη στους κόμβους μπορεί να συνεχίζονται."
+                        "Cancelled. Check cluster status. Operations already started on the nodes may still be running."
                     )
                     self.status = "cancelled"
                 except Exception as e:
-                    self.say(f"ΣΦΑΛΜΑ • {e}")
+                    self.say(f"ERROR • {e}")
                     self.status = "error"
 
             self.thread = threading.Thread(target=run, daemon=True)

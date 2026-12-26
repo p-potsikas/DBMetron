@@ -151,6 +151,9 @@ class Monitor:
         self.warnings = {}
         self.lock = threading.Lock()
         self.workers = []
+        self.file = None
+        if not nodes:
+            return
         self.file = path.open("w", newline="", encoding="utf-8")
         self.csv = csv.DictWriter(self.file, fieldnames=COLUMNS)
         self.csv.writeheader()
@@ -197,7 +200,7 @@ class Monitor:
             with self.lock:
                 self.warnings[name] = str(exc) or type(exc).__name__
                 JOB.latest.pop(name, None)
-                JOB.say(f"{name} • διακοπή μετρήσεων πόρων ({exc})")
+                JOB.say(f"{name} • Host monitoring stopped ({exc})")
         finally:
             if stream:
                 stream.close()
@@ -210,5 +213,6 @@ class Monitor:
         self.switch(None)
         for _, th in self.workers:
             th.join()
-        self.file.close()
+        if self.file is not None:
+            self.file.close()
         return summarize(self.rows)

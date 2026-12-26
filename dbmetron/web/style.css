@@ -572,3 +572,85 @@ footer {
 .bar select:disabled {
   opacity: 1;
 }
+.modes {
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.modes button {
+  border: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mut);
+  padding: 8px 14px;
+}
+.modes button[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--teal);
+}
+.ipForm {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 34px;
+  margin-top: 18px;
+}
+textarea {
+  width: 100%;
+  margin-top: 5px;
+  resize: vertical;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 11px;
+  font:
+    15px/1.5 ui-monospace,
+    monospace;
+  color: var(--ink);
+  background: var(--bg);
+}
+textarea::placeholder {
+  color: var(--mut);
+  opacity: 0.72;
+}
+#ipPanel .check {
+  margin-top: 8px;
+}
+#ipPanel .mut {
+  line-height: 1.6;
+}
+#ipStatus {
+  color: var(--teal);
+}
+#cqlPort {
+  max-width: 180px;
+}
+#connected h2 {
+  overflow-wrap: anywhere;
+}
+.bulk {
+  margin-top: 10px;
+  color: var(--teal);
+}
+.bulk label,
+.bulk button {
+  margin-top: 10px;
+}
+#members,
+#testDestination {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .ipForm {
+    grid-template-columns: 1fr;
+    gap: 15px;
+  }
+  .modes {
+    width: 100%;
+  }
+  .modes button {
+    flex-grow: 1;
+    padding: 8px 6px;
+  }
+}

@@ -92,7 +92,7 @@ def props(db, nodes, t, load=False):
         )
     extra = db.properties(nodes, t)
     if set(shared) & set(extra):
-        raise LabError("Το binding αλλάζει κοινή ρύθμιση YCSB")
+        raise LabError("The binding overrides a shared YCSB setting.")
     return {**shared, **extra}
 
 
@@ -106,13 +106,13 @@ def preflight(db):
     import zipfile
 
     if not shutil.which("java") or not (home(db) / "workloads" / "workloadb").is_file():
-        raise LabError("Λείπει η Java ή το YCSB. Τρέξε ./setup-client.sh")
+        raise LabError("Java or YCSB is missing. Run ./setup-controller.sh")
     wanted = db.binding.replace(".", "/") + ".class"
     for jar in (home(db) / "lib").glob("*.jar"):
         with zipfile.ZipFile(jar) as archive:
             if wanted in archive.namelist():
                 return
-    raise LabError(f"Λείπει το YCSB binding {db.binding}. Έλεγξε το YCSB_HOME.")
+    raise LabError(f"YCSB binding {db.binding} was not found. Check YCSB_HOME.")
 
 
 def spawn(db, nodes, t, load=False):
@@ -163,7 +163,7 @@ def kill(p):
 
 
 def load(db, nodes, t, path):
-    JOB.say(f"Φόρτωση {t['gb']} GB με {t['load_threads']} threads")
+    JOB.say(f"Loading {t['gb']} GB with {t['load_threads']} threads")
     p = spawn(db, nodes, t, True)
     messages = queue.SimpleQueue()
 
@@ -204,18 +204,18 @@ def load(db, nodes, t, path):
                 if match and time.monotonic() - last > 30:
                     last = time.monotonic()
                     JOB.say(
-                        f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3]} εγγραφές/s"
+                        f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3]} records/s"
                     )
         if p.wait() or errors or inserted != t["gb"] * 1_000_000:
             raise LabError(
-                f"Η φόρτωση απέτυχε ({inserted} επιτυχίες, {errors} λάθη). Δες το load.log.\n"
+                f"Load failed ({inserted} successful inserts, {errors} errors). Check load.log.\n"
                 + "\n".join(tail)[-640:]
             )
     finally:
         kill(p)
         th.join()
         p.stdout.close()
-    JOB.say(f"Η φόρτωση πήρε {(time.monotonic() - start) / 60:.1f} λεπτά.")
+    JOB.say(f"Data load completed in {(time.monotonic() - start) / 60:.1f} minutes.")
 
 
 class Traffic:
@@ -265,10 +265,10 @@ class Traffic:
     def alive(self):
         JOB.checkpoint()
         if self.failure:
-            raise LabError(f"Αδυναμία ανάγνωσης YCSB • {self.failure}")
+            raise LabError(f"Could not read YCSB output • {self.failure}")
         if self.process.poll() is not None:
             raise LabError(
-                "Το YCSB σταμάτησε. Δες το ycsb.log.\n" + "\n".join(self.tail)[-800:]
+                "YCSB stopped. Check ycsb.log.\n" + "\n".join(self.tail)[-800:]
             )
 
     def wait(self, seconds):
@@ -279,7 +279,7 @@ class Traffic:
             while not JOB.series or JOB.series[-1]["sec"] - baseline < seconds:
                 self.alive()
                 if time.monotonic() > limit:
-                    raise LabError("Το YCSB δεν έδωσε μετρήσεις εντός του ορίου")
+                    raise LabError("Timed out waiting for YCSB measurements.")
                 self.condition.wait(0.4)
             self.alive()
 

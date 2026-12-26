@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DBMetron local client."""
+"""DBMetron controller."""
 
 from dbmetron.api import create_app
 from dbmetron.settings import PORT

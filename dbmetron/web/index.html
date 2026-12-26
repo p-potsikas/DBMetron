@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="el">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>DBMetron · Εργαστήριο βάσεων δεδομένων</title>
+    <title>DBMetron · Database benchmarking</title>
     <link rel="icon" href="/assets/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/style.css" />
     <script defer src="/assets/app.js"></script>
@@ -14,16 +14,16 @@
         <div class="brand">
           <img src="/assets/mark.svg" width="38" height="38" alt="" />DBMetron<small id="ver"></small>
         </div>
-        <select id="engine" aria-label="Βάση δεδομένων"></select>
-        <div class="state" id="status" role="status">Σύνδεση…</div>
+        <select id="engine" aria-label="Database engine"></select>
+        <div class="state" id="status" role="status">Connecting…</div>
       </div>
     </header>
-    <nav aria-label="Πλοήγηση">
+    <nav aria-label="Main navigation">
       <div class="wrap nav">
-        <a href="#setup"><span>01</span> Υποδομή</a>
-        <a href="#experiment"><span>02</span> Πείραμα</a>
-        <a href="#monitor"><span>03</span> Παρακολούθηση</a>
-        <a href="#results"><span>04</span> Αποτελέσματα</a>
+        <a href="#setup"><span>01</span> Infrastructure</a>
+        <a href="#experiment"><span>02</span> Experiment</a>
+        <a href="#monitor"><span>03</span> Monitor</a>
+        <a href="#results"><span>04</span> Results</a>
       </div>
     </nav>
     <main class="wrap">
@@ -34,47 +34,100 @@
       <article id="setup">
         <div class="heading">
           <div>
-            <h1>Υποδομή</h1>
-            <p>Δήλωσε τους κόμβους, αποθήκευσε τις ρυθμίσεις και έλεγξε τη σύνδεση SSH.</p>
+            <h1>Infrastructure</h1>
+            <p id="subtitle">Enter the connection details for your database cluster.</p>
           </div>
-          <button class="primary edit" id="add">＋ Προσθήκη κόμβου</button>
+          <div class="modes" aria-label="Connection mode">
+            <button id="modeIp" aria-pressed="true">Connect by IP</button>
+            <button id="modeManaged" aria-pressed="false">Manage with Docker</button>
+          </div>
         </div>
-        <section>
+        <section id="ipPanel">
           <div class="section-title">
-            <h2>Κόμβοι <small id="nodeCount"></small></h2>
-            <span id="pending"></span>
+            <h2>Node addresses</h2>
+            <span id="ipStatus" role="status"></span>
           </div>
+          <div class="ipForm">
+            <div>
+              <label for="ips">IPv4 addresses, one per line or separated by commas</label>
+              <textarea
+                spellcheck="false"
+                id="ips"
+                rows="5"
+                placeholder="192.168.1.101&#10;192.168.1.102&#10;192.168.1.103"
+              ></textarea>
+              <p class="mut">
+                Enter IP addresses the controller can reach. Use a test cluster with CQL authentication
+                and TLS disabled.
+              </p>
+            </div>
+            <div>
+              <label
+                ><span id="portName">CQL port</span
+                ><input id="cqlPort" type="number" value="9042" min="1" max="65535"
+              /></label>
+              <label class="check"
+                ><input type="checkbox" id="sshEnabled" />Monitor CPU, RAM, and network usage over
+                SSH</label
+              >
+              <label id="sshLogin" hidden
+                >Shared SSH username<input type="text" id="sshUser" autocomplete="off" placeholder="lab"
+              /></label>
+              <p class="mut" id="sshInfo">CQL alone provides throughput, latency, and error counts.</p>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="primary" id="connect">Check and connect</button>
+            <a class="next" id="toExperiment" href="#experiment" hidden>Configure experiment →</a>
+          </div>
+          <div id="connected" aria-live="polite"></div>
+        </section>
+        <section id="managedPanel" hidden>
+          <div class="section-title">
+            <h2>Nodes <small id="nodeCount"></small></h2>
+            <span id="pending"></span><button class="primary edit" id="add">＋ Add node</button>
+          </div>
+          <details class="bulk">
+            <summary>Add multiple IP addresses</summary>
+            <label
+              >IPv4 addresses, one per line or separated by commas<textarea
+                rows="3"
+                id="bulkIps"
+                placeholder="192.168.1.101, 192.168.1.102"
+              ></textarea>
+            </label>
+            <label>Shared SSH username<input type="text" id="bulkUser" value="lab" /></label>
+            <button class="edit" id="bulk">Add to list</button>
+          </details>
           <div class="scroll">
             <table class="nodes">
               <thead id="nodeHead"></thead>
               <tbody id="nodes"></tbody>
             </table>
           </div>
-          <div id="noNodes" class="empty">Δεν έχουν δηλωθεί κόμβοι.</div>
+          <div id="noNodes" class="empty">No nodes configured.</div>
           <p class="mut" id="hint"></p>
           <hr />
-          <h2>Ρυθμίσεις cluster</h2>
+          <h2>Cluster settings</h2>
           <div id="cluster" class="grid"></div>
           <div class="actions">
-            <button id="save" class="primary edit">Αποθήκευση</button
-            ><button id="chk">Έλεγχος όλων</button>
+            <button id="save" class="primary edit">Save</button><button id="chk">Check all nodes</button>
           </div>
           <div id="checks"></div>
         </section>
-        <section>
-          <h2>Διαχείριση cluster</h2>
+        <section id="manageActions" hidden>
+          <h2>Cluster management</h2>
           <div class="actions">
-            <label>Αρχικοί κόμβοι<select id="count"></select></label>
-            <button class="primary" id="start">Εκκίνηση</button><button id="stop">Διακοπή</button>
-            <button id="nst">Κατάσταση</button
-            ><a class="next" href="#experiment">Ρύθμιση πειράματος →</a>
+            <label>Initial node count<select id="count"></select></label>
+            <button class="primary" id="start">Start</button><button id="stop">Stop</button>
+            <button id="nst">Status</button><a class="next" href="#experiment">Configure experiment →</a>
           </div>
           <pre id="nstat" hidden></pre>
           <details class="danger">
-            <summary>Καθαρισμός δεδομένων</summary>
+            <summary>Wipe node data</summary>
             <div class="actions">
-              <label>Επιλογή κόμβων<select id="wsel"></select></label>
-              <button class="red" id="wipe">Οριστική διαγραφή δεδομένων</button>
+              <label>Select nodes<select id="wsel"></select></label>
+              <button class="red" id="wipe">Permanently delete data</button>
             </div>
           </details>
         </section>
@@ -82,12 +135,13 @@
       <article id="experiment" hidden>
         <div class="heading">
           <div>
-            <h1>Ρύθμιση πειράματος</h1>
-            <p>Κάθε εγγραφή περιέχει 10 πεδία των 100 bytes πριν από το replication.</p>
+            <h1>Configure experiment</h1>
+            <p id="testDestination"></p>
+            <p>Each record contains ten 100-byte fields before replication.</p>
           </div>
         </div>
         <section>
-          <h2>Φορτίο YCSB</h2>
+          <h2>YCSB workload</h2>
           <div class="grid three" id="common"></div>
         </section>
         <section id="specificSection">
@@ -95,55 +149,54 @@
           <div class="grid" id="specific"></div>
         </section>
         <section>
-          <h2>Φάσεις μέτρησης</h2>
+          <h2>Measurement phases</h2>
           <div id="phases" class="grid three"></div>
           <div class="grid two" id="options"></div>
           <p class="mut">
-            Οι σταθερές φάσεις ολοκληρώνονται στο πρώτο διάστημα YCSB που καλύπτει τη διάρκειά τους.
+            Each timed phase ends at the first YCSB report that covers the requested duration.
           </p>
           <p class="notice" id="est"></p>
           <div class="actions">
-            <button id="run" class="primary">Εκτέλεση πειράματος</button
-            ><a href="#monitor">Παρακολούθηση →</a>
+            <button id="run" class="primary">Run experiment</button><a href="#monitor">Monitor →</a>
           </div>
         </section>
       </article>
       <article id="monitor" hidden>
         <div class="heading">
           <div>
-            <h1>Παρακολούθηση</h1>
-            <p id="phase">Αναμονή εκτέλεσης.</p>
+            <h1>Monitor</h1>
+            <p id="phase">Waiting for a job.</p>
           </div>
-          <button class="red" id="cancel" disabled>Ακύρωση εργασίας</button>
+          <button class="red" id="cancel" disabled>Cancel job</button>
         </div>
         <div class="tiles" id="kpis"></div>
         <section>
-          <h2>Απόδοση YCSB</h2>
+          <h2>YCSB performance</h2>
           <div id="chart"></div>
         </section>
         <section>
-          <h2>Πόροι ανά κόμβο</h2>
+          <h2>Resource usage by node</h2>
           <div id="latest"></div>
-          <p class="mut">
-            CPU, RAM και δίκτυο αφορούν τον host. Οι δύο τελευταίες στήλες αφορούν το container όταν
-            είναι διαθέσιμο το cgroup v2.
+          <p class="mut" id="resourceHelp">
+            CPU, RAM, and network metrics cover the host. The last two columns show container metrics
+            when cgroup v2 is available.
           </p>
         </section>
         <section>
           <div class="section-title">
-            <h2>Ημερολόγιο εργασίας</h2>
-            <a href="#results">Αποτελέσματα →</a>
+            <h2>Job log</h2>
+            <a href="#results">Results →</a>
           </div>
-          <pre id="log">Καμία εργασία ακόμη.</pre>
+          <pre id="log">No jobs yet.</pre>
         </section>
       </article>
       <article id="results" hidden>
         <div class="heading">
           <div>
-            <h1>Αποτελέσματα</h1>
-            <p>Επίλεξε εκτέλεση για σύγκριση φάσεων, μετρήσεις κόμβων και λήψη αρχείων.</p>
+            <h1>Results</h1>
+            <p>Expand a run to compare phases, review node metrics, and download files.</p>
           </div>
-          <button id="refresh">Ανανέωση</button>
+          <button id="refresh">Refresh</button>
         </div>
         <div id="runs"></div>
       </article>

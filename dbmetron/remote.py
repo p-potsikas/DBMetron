@@ -42,14 +42,16 @@ def sh(node, cmd, timeout=60, check=True):
             except subprocess.TimeoutExpired:
                 JOB.checkpoint()
                 if time.monotonic() > end:
-                    raise LabError(f"{node['name']} • όριο {timeout} s")
+                    raise LabError(
+                        f"{node['name']} • Command timed out after {timeout} s."
+                    )
     finally:
         if p.poll() is None:
             p.kill()
             p.communicate()
     if check and p.returncode:
         raise LabError(
-            f"{node['name']} • {(err + chr(10) + out).strip()[-900:] or 'Αποτυχία εντολής'}"
+            f"{node['name']} • {(err + chr(10) + out).strip()[-900:] or 'Command failed'}"
         )
     return out
 
@@ -83,29 +85,29 @@ def check_node(n, container):
     kv = dict(l.split("=", 1) for l in sh(n, cmd, 30).splitlines() if "=" in l)
     w = []
     if not kv.get("interface"):
-        w.append("δεν βρέθηκε διεπαφή δικτύου με αυτήν την IP")
+        w.append("No network interface has this IP address.")
     if not kv.get("python"):
-        w.append("λείπει η Python 3 για τις μετρήσεις")
+        w.append("Python 3 is required for host monitoring.")
     if not kv.get("os", "").startswith("Linux"):
-        w.append("δεν είναι Linux")
+        w.append("The host is not running Linux.")
     if "microsoft" in kv.get("os", "").lower():
-        w.append("τρέχει σε WSL: όχι για τελικές μετρήσεις")
+        w.append("This host runs WSL. Use a native Linux host for final measurements.")
     if not kv.get("docker"):
-        w.append("το Docker δεν απαντά στον χρήστη SSH")
+        w.append("Docker is unavailable to the SSH user.")
     if not kv.get("free"):
-        w.append("ο φάκελος δεδομένων δεν υπάρχει")
+        w.append("The data directory does not exist.")
     if kv.get("rota") == "1":
-        w.append("ο φάκελος είναι σε μηχανικό δίσκο")
+        w.append("The data directory is on a rotating disk.")
     if kv.get("mount") == "/":
-        w.append("ο φάκελος είναι στον δίσκο του συστήματος")
+        w.append("The data directory is on the system disk.")
     if kv.get("swap", "0") not in ("0", ""):
-        w.append("το swap είναι ανοιχτό")
+        w.append("Swap is enabled.")
     if kv.get("speed", "").isdigit() and int(kv["speed"]) < 1000:
-        w.append(f"δίκτυο μόνο {kv['speed']} Mb/s")
+        w.append(f"Network link speed is only {kv['speed']} Mb/s.")
     if kv.get("clock") == "no":
-        w.append("το ρολόι δεν είναι συγχρονισμένο")
+        w.append("The system clock is not synchronized.")
     if kv.get("ram", "").isdigit() and int(kv["ram"]) < n["mem_gb"]:
-        w.append("το όριο RAM ξεπερνά τη RAM του μηχανήματος")
+        w.append("The memory limit exceeds the host's available physical memory.")
     kv["warnings"] = w
     return kv
 

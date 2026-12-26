@@ -1,11 +1,13 @@
 """Loopback-only HTTP service. One experiment can run at a time."""
 
 import re
+import threading
 
 from flask import Flask, abort, jsonify, request, send_file
 
 from . import __version__, cluster, experiment
-from .adapters import ADAPTERS, DEFAULT
+from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS
+from .connections import IPStore
 from .job import JOB
 from .remote import check_node
 from .settings import DATA, INTERVAL, LabError, Store, integer, read_json
@@ -18,18 +20,23 @@ def create_app(root=DATA):
     app.json.sort_keys = False
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     stores = {key: Store(db, root) for key, db in ADAPTERS.items()}
+    ip_stores = {key: IPStore(db, root) for key, db in IP_ADAPTERS.items()}
+    connection_lock = threading.Lock()
     runs = stores[DEFAULT].runs
 
     def current():
         key = request.args.get("engine", DEFAULT)
-        if key not in stores:
-            raise LabError("Άγνωστη βάση δεδομένων")
+        mode = request.args.get("mode", "managed")
+        if mode == "ip" and key in ip_stores:
+            return ip_stores[key]
+        if mode != "managed" or key not in stores:
+            raise LabError("Unknown database or connection mode.")
         return stores[key]
 
     def body():
         data = request.get_json()
         if not isinstance(data, dict):
-            raise LabError("Χρειάζεται αντικείμενο JSON")
+            raise LabError("Expected a JSON object.")
         return data
 
     @app.before_request
@@ -59,6 +66,19 @@ def create_app(root=DATA):
             version=__version__,
             interval=INTERVAL,
             default=DEFAULT,
+            ip_engines={
+                key: dict(
+                    label=s.db.label,
+                    seed=False,
+                    test=s.test_fields,
+                    specific=list(s.db.test_fields),
+                    default_port=s.db.default_port,
+                    protocol=s.db.protocol,
+                    namespace_label=s.db.namespace_label,
+                )
+                for key, s in ip_stores.items()
+            },
+            running=JOB.engine if JOB.busy() else None,
             engines={
                 key: dict(
                     label=s.db.label,
@@ -77,45 +97,66 @@ def create_app(root=DATA):
     def config():
         return jsonify(current().config())
 
+    @app.post("/api/connect")
+    def connect():
+        s = current()
+        if s.mode != "ip":
+            raise LabError("Select Connect by IP.")
+        if not connection_lock.acquire(False):
+            raise LabError("A connection check is already in progress.")
+        try:
+            with JOB.lock:
+                if JOB.busy():
+                    raise LabError("Wait for the current job to finish.")
+                return jsonify(s.save(body()))
+        finally:
+            connection_lock.release()
+
     @app.post("/api/config")
     def save():
+        if current().mode == "ip":
+            raise LabError("Use Check and connect in IP mode.")
         with JOB.lock:
             if JOB.busy():
-                raise LabError("Περίμενε να ολοκληρωθεί η εργασία")
+                raise LabError("Wait for the current job to finish.")
             return jsonify(current().save(body()))
 
     @app.post("/api/check")
     def check():
         s = current()
+        if s.mode == "ip":
+            raise LabError("Use Check and connect in IP mode.")
         return jsonify(check_node(s.node(body().get("name")), s.db.container))
 
     @app.post("/api/cluster/<action>")
     def manage(action):
         s = current()
+        if s.mode == "ip":
+            raise LabError("Cluster management is disabled in IP mode.")
         b = body()
         with JOB.lock:
             active = s.state()["active"]
             if action == "status":
                 if not active:
-                    raise LabError("Δεν υπάρχει cluster")
+                    raise LabError("No active cluster.")
                 return jsonify(text=s.db.status(s.node(active[0])))
             if JOB.busy():
-                raise LabError("Τρέχει ήδη εργασία")
+                raise LabError("A job is already running.")
             if action == "start":
                 n = len(s.config()["nodes"])
                 if not n:
-                    raise LabError("Πρόσθεσε και αποθήκευσε κόμβους")
+                    raise LabError("Add and save at least one node first.")
                 JOB.start(
                     s.db.key,
-                    "Εκκίνηση",
+                    "Start cluster",
                     cluster.start,
                     s,
-                    integer(b.get("count"), 1, n, "Αρχικοί κόμβοι"),
+                    integer(b.get("count"), 1, n, "Initial node count"),
                 )
             elif action == "stop":
                 if not active:
-                    raise LabError("Δεν υπάρχει cluster")
-                JOB.start(s.db.key, "Διακοπή", cluster.stop, s)
+                    raise LabError("No active cluster.")
+                JOB.start(s.db.key, "Stop cluster", cluster.stop, s)
             elif action == "wipe":
                 names = b.get("names")
                 if (
@@ -123,15 +164,19 @@ def create_app(root=DATA):
                     or not names
                     or not all(isinstance(a, str) for a in names)
                 ):
-                    raise LabError("Δώσε ρητά τους κόμβους για καθαρισμό")
+                    raise LabError("Explicitly select the nodes to wipe.")
                 for name in names:
                     s.node(name)
                 if set(active) & set(names) and not set(active) <= set(names):
                     raise LabError(
-                        "Αφαίρεσε πρώτα τον κόμβο με πείραμα ή καθάρισε μαζί όλα τα μέλη"
+                        "Remove this node in an experiment first, or wipe all active members together."
                     )
                 JOB.start(
-                    s.db.key, "Καθαρισμός", cluster.wipe, s, list(dict.fromkeys(names))
+                    s.db.key,
+                    "Wipe node data",
+                    cluster.wipe,
+                    s,
+                    list(dict.fromkeys(names)),
                 )
             else:
                 abort(404)
@@ -149,15 +194,13 @@ def create_app(root=DATA):
             b = body()
             t = s.test(b)
             if experiment.plan(s, t)["load"] and b.get("confirm_load") is not True:
-                raise LabError(
-                    "Επιβεβαίωσε την αντικατάσταση των δεδομένων του πειράματος."
-                )
-            JOB.start(s.db.key, "Πείραμα", experiment.run, s, t)
+                raise LabError("Confirm the data load before starting the experiment.")
+            JOB.start(s.job_key, "Experiment", experiment.run, s, t)
         return jsonify(ok=True)
 
     @app.post("/api/cancel")
     def cancel():
-        if JOB.busy() and current().db.key == JOB.engine:
+        if JOB.busy() and current().job_key == JOB.engine:
             JOB.cancelled.set()
         return jsonify(ok=True)
 
@@ -165,7 +208,7 @@ def create_app(root=DATA):
     def job():
         s = current()
         with JOB.lock:
-            visible = JOB.engine in ("", s.db.key)
+            visible = JOB.engine in ("", s.job_key)
             return jsonify(
                 title=JOB.title,
                 status=JOB.status,

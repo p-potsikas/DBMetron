@@ -10,12 +10,12 @@ def start(store, count):
     names = store.state()["active"]
     if names and len(names) != count:
         raise LabError(
-            "Υπάρχει ήδη cluster διαφορετικού μεγέθους. Έλεγξε πρώτα την κατάστασή του."
+            "A cluster with a different node count already exists. Check its status first."
         )
     nodes = [store.node(name) for name in names] if names else cfg["nodes"][:count]
     store.update(stopped=True)
     for n in nodes:
-        JOB.say(f"Εκκίνηση {n['name']} ({n['ip']})")
+        JOB.say(f"Starting {n['name']} ({n['ip']})")
         db.launch(n, nodes[0], cfg["cluster"])
         if n["name"] not in names:
             names.append(n["name"])
@@ -29,7 +29,7 @@ def start(store, count):
 def stop(store):
     store.update(stopped=True)
     for name in store.state()["active"]:
-        JOB.say(f"Διακοπή {name}")
+        JOB.say(f"Stopping {name}")
         store.db.stop(store.node(name))
 
 
@@ -38,7 +38,7 @@ def wipe(store, names):
     if set(active).intersection(names):
         store.update(dataset=None, stopped=True)
     for name in names:
-        JOB.say(f"Καθαρισμός {name}")
+        JOB.say(f"Wiping data on {name}")
         store.db.wipe(store.node(name), store.config()["cluster"])
         active = [a for a in active if a != name]
         store.update(active=active)

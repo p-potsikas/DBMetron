@@ -31,7 +31,7 @@ def plan(store, test):
 def transition(store, nodes, peer, cluster, test, result):
     joining = test["action"] == "add"
     db = store.db
-    JOB.say(("Προσθήκη " if joining else "Αφαίρεση ") + peer["name"])
+    JOB.say(("Adding " if joining else "Removing ") + peer["name"])
     start_net = net_bytes(peer)
     start = time.monotonic()
     if joining:
@@ -54,7 +54,7 @@ def transition(store, nodes, peer, cluster, test, result):
             network_gb=round(moved / 1e9, 5),
             network_mb_s=round(moved / 1e6 / duration, 3),
         )
-    JOB.say(f"Μετάβαση σε {duration:.1f} s")
+    JOB.say(f"Topology change completed in {duration:.1f} s")
 
 
 def measure(store, nodes, peer, t, meta, out):
@@ -64,6 +64,9 @@ def measure(store, nodes, peer, t, meta, out):
     origin = time.monotonic()
     meta["measurement_start_utc"] = utc()
     JOB.phase = "startup"
+    if not meta["measurement"]["host_monitoring"]:
+        participants = []
+        JOB.say("SSH monitoring is off. Only YCSB metrics will be recorded.")
     monitor = Monitor(
         participants, db.container, out / "resources.csv", origin, meta["id"], db.key
     )
@@ -81,10 +84,10 @@ def measure(store, nodes, peer, t, meta, out):
         traffic.wait(INTERVAL)
         if t["warmup"]:
             phase("warmup")
-            JOB.say(f"Προθέρμανση • {t['warmup']} s")
+            JOB.say(f"Warmup • {t['warmup']} s")
             traffic.wait(t["warmup"])
         phase("before")
-        JOB.say(f"Αρχική μέτρηση • {t['before']} s")
+        JOB.say(f"Baseline measurement • {t['before']} s")
         traffic.wait(t["before"])
         if peer:
             phase("transition")
@@ -92,7 +95,7 @@ def measure(store, nodes, peer, t, meta, out):
             traffic.alive()
             if t["after"]:
                 phase("after")
-                JOB.say(f"Μέτρηση μετά • {t['after']} s")
+                JOB.say(f"Post-change measurement • {t['after']} s")
                 # The first report may contain the tail of the transition.
                 traffic.wait(1)
                 traffic.wait(t["after"])
@@ -113,7 +116,9 @@ def measure(store, nodes, peer, t, meta, out):
                 name not in result["resources"].get("before", {})
                 and name not in monitor.warnings
             ):
-                monitor.warnings[name] = "Δεν καταγράφηκε δείγμα στην αρχική μέτρηση"
+                monitor.warnings[name] = (
+                    "No host sample was recorded during the baseline measurement."
+                )
                 JOB.say(f"{name} • {monitor.warnings[name]}")
         with (out / "series.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=ycsb.COLUMNS)
@@ -123,7 +128,7 @@ def measure(store, nodes, peer, t, meta, out):
             )
         write_json(out / "run.json", meta)
     if not result["phases"].get("before"):
-        raise LabError("Δεν καταγράφηκε η αρχική φάση")
+        raise LabError("No baseline measurement was recorded.")
 
 
 def run(store, t):
@@ -135,7 +140,9 @@ def run(store, t):
     out = store.runs / run_id
     out.mkdir()
     JOB.run_id = run_id
+    monitoring = store.mode == "managed" or bool(cfg["cluster"].get("ssh_user"))
     meta = dict(
+        connection_mode=store.mode,
         schema_version=1,
         dbmetron_version=__version__,
         id=run_id,
@@ -156,8 +163,11 @@ def run(store, t):
             "latency": "intended" if t["target"] else "observed",
             "window_assignment": "phase_at_report",
             "percentile_summary": "median_and_max_of_interval_p99",
-            "network_scope": "host_interface",
-            "cpu_ram_scope": "host_and_optional_cgroup_v2",
+            "host_monitoring": monitoring,
+            "network_scope": "host_interface" if monitoring else None,
+            "cpu_ram_scope": ("host_and_optional_cgroup_v2" if db.container else "host")
+            if monitoring
+            else None,
             "record_bytes": 1000,
             "record_count": t["gb"] * 1_000_000,
         },
@@ -166,7 +176,8 @@ def run(store, t):
     try:
         JOB.phase = "prepare"
         ycsb.preflight(db)
-        meta["images"] = {n["name"]: db.image(n) for n in nodes}
+        if store.mode == "managed":
+            meta["images"] = {n["name"]: db.image(n) for n in nodes}
         meta["status_before"] = db.status(nodes[0])
         db.preflight(nodes, t, meta["status_before"])
         if t["action"] == "add":
@@ -181,7 +192,7 @@ def run(store, t):
             db.loaded(nodes)
             store.update(dataset=dataset(db, t))
         else:
-            JOB.say(f"Χρήση ήδη φορτωμένων δεδομένων • {t['gb']} GB")
+            JOB.say(f"Reusing the existing dataset • {t['gb']} GB")
             db.settle(nodes)
         measure(store, nodes, peer, t, meta, out)
         JOB.phase = "settle"
@@ -196,7 +207,7 @@ def run(store, t):
         meta["status_after"] = db.status(nodes[0])
         JOB.checkpoint()
         meta.update(status="done", complete=True)
-        JOB.say(f"Αποτελέσματα • {out}")
+        JOB.say(f"Results • {out}")
     except Cancelled:
         meta.update(status="cancelled")
         raise

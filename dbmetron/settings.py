@@ -39,10 +39,10 @@ def write_json(path, data):
 
 def integer(value, lo, hi, label):
     if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,12}", str(value).strip()):
-        raise LabError(f"{label} • χρειάζεται ακέραιος")
+        raise LabError(f"{label} • Enter an integer.")
     n = int(value)
     if not lo <= n <= hi:
-        raise LabError(f"{label} • επιτρέπεται από {lo} έως {hi}")
+        raise LabError(f"{label} • Enter a value from {lo} to {hi}.")
     return n
 
 
@@ -64,7 +64,7 @@ def flag(label, default=False):
 
 def fields(schema, data, prefix=""):
     if not isinstance(data, dict):
-        raise LabError("Απαιτείται αντικείμενο JSON")
+        raise LabError("Expected a JSON object.")
     result = {}
     for key, s in schema.items():
         value = data.get(key, s["default"])
@@ -73,54 +73,56 @@ def fields(schema, data, prefix=""):
             value = integer(value, s["min"], s["max"], label)
         elif s["type"] == "checkbox":
             if not isinstance(value, bool):
-                raise LabError(f"{label} • χρειάζεται true ή false")
+                raise LabError(f"{label} • Expected true or false.")
         else:
             value = str(value if value is not None else "").strip()
             if s["type"] == "select":
                 if value not in s["options"]:
-                    raise LabError(f"{label} • άγνωστη επιλογή")
+                    raise LabError(f"{label} • Unknown option.")
             elif not re.fullmatch(s["pattern"], value):
-                raise LabError(f"{label} • μη έγκυρη τιμή")
+                raise LabError(f"{label} • Invalid value.")
         result[key] = value
     return result
 
 
 NODE = {
-    "name": string("Όνομα", "", r"[A-Za-z0-9_-]{1,30}"),
-    "ip": string("Διεύθυνση IP", "", r"[0-9.]{7,15}"),
-    "user": string("Χρήστης SSH", "lab", r"[a-z_][a-z0-9_-]{0,31}"),
-    "data_dir": string("Φάκελος δεδομένων", "/data", r"/[A-Za-z0-9._/-]+"),
-    "cpus": string("Πυρήνες CPU", "0-5", r"[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*"),
+    "name": string("Name", "", r"[A-Za-z0-9_-]{1,30}"),
+    "ip": string("IP address", "", r"[0-9.]{7,15}"),
+    "user": string("SSH username", "lab", r"[a-z_][a-z0-9_-]{0,31}"),
+    "data_dir": string("Data directory", "/data", r"/[A-Za-z0-9._/-]+"),
+    "cpus": string("CPU cores", "0-5", r"[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*"),
     "mem_gb": number("RAM (GiB)", 26, 2, 1024),
 }
 WORKLOAD = {
-    "gb": number("Δεδομένα (GB)", 5, 1, 2000),
+    "gb": number("Dataset size (GB)", 5, 1, 2000),
     "workload": choice(
-        "Φορτίο YCSB",
+        "YCSB workload",
         "B",
         {
-            "A": "A · 50% read / 50% update",
-            "B": "B · 95% read / 5% update",
-            "C": "C · 100% read",
+            "A": "A · 50% reads / 50% updates",
+            "B": "B · 95% reads / 5% updates",
+            "C": "C · 100% reads",
         },
     ),
     "distribution": choice(
-        "Κατανομή", "uniform", {"uniform": "Uniform", "zipfian": "Zipfian"}
+        "Key distribution", "uniform", {"uniform": "Uniform", "zipfian": "Zipfian"}
     ),
-    "threads": number("Threads", 64, 1, 2000),
-    "load_threads": number("Threads φόρτωσης", 128, 1, 2000),
-    "target": number("Στόχος ops/s (0 = μέγιστο)", 0, 0, 10_000_000),
-    "warmup": number("Προθέρμανση (s)", 300, 0, 7200),
-    "before": number("Μέτρηση πριν (s)", 600, 10, 14400),
-    "after": number("Μέτρηση μετά (s)", 600, 0, 14400),
-    "note": string("Σημείωση", "", r".{0,300}"),
-    "reload": flag("Νέα φόρτωση δεδομένων"),
+    "threads": number("Benchmark threads", 64, 1, 2000),
+    "load_threads": number("Load threads", 128, 1, 2000),
+    "target": number("Target ops/s (0 = unlimited)", 0, 0, 10_000_000),
+    "warmup": number("Warmup (s)", 300, 0, 7200),
+    "before": number("Baseline duration (s)", 600, 10, 14400),
+    "after": number("Post-change duration (s)", 600, 0, 14400),
+    "note": string("Note", "", r".{0,300}"),
+    "reload": flag("Load a fresh dataset"),
 }
 
 
 class Store:
     def __init__(self, adapter, root=DATA):
         self.db = adapter
+        self.mode = "managed"
+        self.job_key = adapter.key
         self.root = Path(root)
         # One shared history. Never reuse another engine's cluster state.
         self.home = (
@@ -133,7 +135,7 @@ class Store:
         self.test_fields = {
             **WORKLOAD,
             **adapter.test_fields,
-            "action": choice("Μετάβαση", "none", adapter.actions),
+            "action": choice("Topology change", "none", adapter.actions),
         }
         if set(NODE) & set(adapter.node_fields) or set(
             WORKLOAD | {"action": None, "node": None}
@@ -142,28 +144,28 @@ class Store:
 
     def validate(self, data):
         if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
-            raise LabError("Χρειάζεται λίστα κόμβων")
+            raise LabError("Provide a list of nodes.")
         if data.get("engine", self.db.key) != self.db.key:
-            raise LabError("Λάθος τύπος βάσης")
+            raise LabError("The database type does not match.")
         cluster = fields(self.db.cluster_fields, data.get("cluster", {}))
         nodes = []
         for i, raw in enumerate(data["nodes"], 1):
-            prefix = f"Κόμβος {i} • "
+            prefix = f"Node {i} • "
             n = fields(self.node_fields, raw, prefix)
             try:
                 n["ip"] = str(ipaddress.IPv4Address(n["ip"]))
             except ValueError:
-                raise LabError(prefix + "μη έγκυρη IPv4")
+                raise LabError(prefix + "Invalid IPv4 address.")
             n["data_dir"] = n["data_dir"].rstrip("/")
             if not n["data_dir"] or any(
                 p in (".", "..", "") for p in n["data_dir"].split("/")[1:]
             ):
-                raise LabError(prefix + "μη έγκυρος φάκελος")
+                raise LabError(prefix + "Invalid data directory.")
             self.db.validate_node(n)
             nodes.append(n)
         for k in ("ip", "name"):
             if len({n[k] for n in nodes}) != len(nodes):
-                raise LabError(f"Δύο κόμβοι έχουν το ίδιο {k}")
+                raise LabError(f"Two nodes share the same {k}.")
         return dict(engine=self.db.key, cluster=cluster, nodes=nodes)
 
     def config(self):
@@ -191,7 +193,7 @@ class Store:
                 or any(names[a][k] != old[a][k] for k in ("ip", "data_dir"))
             ):
                 raise LabError(
-                    f"Ο {a} ανήκει στο cluster. Κράτησε το όνομα, την IP και τον φάκελό του."
+                    f"{a} belongs to the cluster. Keep its name, IP address, and data directory unchanged."
                 )
         write_json(self.home / "config.json", c)
         return c
@@ -200,21 +202,21 @@ class Store:
         for n in self.config()["nodes"]:
             if n["name"] == name:
                 return n
-        raise LabError(f"Άγνωστος κόμβος {name or 'μετάβασης'}")
+        raise LabError(f"Unknown node • {name or 'no node selected'}")
 
     def test(self, data):
         t = fields(self.test_fields, data)
         st = self.state()
         active = st["active"]
         if not active or st["stopped"]:
-            raise LabError("Ξεκίνα πρώτα το cluster")
+            raise LabError("Start the cluster first.")
         t["node"] = None
         if t["action"] != "none":
             name = self.node(data.get("node"))["name"]
             if (name in active) != (t["action"] == "remove"):
-                raise LabError("Ακατάλληλος κόμβος για τη μετάβαση")
+                raise LabError("Select a valid node for this topology change.")
             if t["action"] == "remove" and len(active) < 2:
-                raise LabError("Απαιτείται τουλάχιστον ένας κόμβος μετά την αφαίρεση")
+                raise LabError("At least one node must remain after removal.")
             t["node"] = name
         self.db.validate_test(t, active)
         return t

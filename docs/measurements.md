@@ -1,56 +1,84 @@
-# Πρωτόκολλο μετρήσεων
+# Measurement protocol
 
-Το DBMetron διαχωρίζει τον ρυθμό και τις καθυστερήσεις που βλέπει ο client από την κατανάλωση πόρων κάθε κόμβου. Τα δεδομένα κάθε εκτέλεσης βρίσκονται στον φάκελο `labdata/runs/<run_id>/`. Τα CSV είναι UTF-8 με κόμμα ως διαχωριστικό και τελεία για τα δεκαδικά. Τα πεδία `run_id` και `engine` προσδιορίζουν την εκτέλεση και τη βάση σε κάθε γραμμή.
+DBMetron records two perspectives on each experiment. YCSB reports the throughput and latency experienced by the controller. An optional Linux probe measures resource usage on each monitored host. These streams share a time origin but have independent sample schedules.
 
-| Αρχείο | Περιεχόμενο |
-|---|---|
-| `run.json` | Ρυθμίσεις, id, βάση, έκδοση εφαρμογής, κόμβοι, εικόνες Docker, κατάσταση cluster, συμβάντα, προειδοποιήσεις και σύνοψη |
-| `series.csv` | Μία γραμμή ανά χρονικό παράθυρο YCSB για όλο το φορτίο του client |
-| `resources.csv` | Μία γραμμή ανά κόμβο και διάστημα δειγματοληψίας |
-| `ycsb.log` | Αρχική έξοδος του YCSB κατά την εκτέλεση |
-| `load.log` | Έξοδος της εισαγωγής, μόνο όταν γίνεται νέα φόρτωση |
+## Files and identifiers
 
-Πριν κοινοποιήσεις αποτελέσματα, έλεγξε ονόματα χρηστών, IP, διαδρομές και παραμέτρους σύνδεσης στα αρχεία. Μια εκτέλεση που σταμάτησε νωρίς μπορεί να έχει μόνο ένα μέρος των αρχείων. Το `complete` αφορά την ολοκλήρωση της ροής. Έλεγξε χωριστά τα σφάλματα φορτίου, την πληρότητα των μετρήσεων και το `result.monitor_warnings`.
+Each experiment has a directory under `labdata/runs/<run_id>/`, or under the configured `DBMETRON_DATA` root. CSV files use UTF-8, comma separators, and a decimal point. The `run_id` and `engine` fields identify the run and database in each row.
 
-## Φάσεις και χρόνος
+| File | Contents |
+| --- | --- |
+| `run.json` | Configuration, controller version, connection mode, database, node identities, Docker image IDs when available, cluster status, timestamps, events, warnings, and summaries |
+| `series.csv` | One row per YCSB reporting interval across the entire workload |
+| `resources.csv` | One row per host and sample interval when resource collection is enabled |
+| `ycsb.log` | Raw output from the YCSB measurement process |
+| `load.log` | Raw insert output for a fresh load |
 
-1. **Προετοιμασία**. Έλεγχος του YCSB και του cluster. Αν ζητηθεί αλλαγή σύνθεσης, η λήψη image για προσθήκη ή ο έλεγχος RF για αφαίρεση προηγούνται της φόρτωσης.
-2. **Φόρτωση ή επαναχρησιμοποίηση**. Για κάθε λογικό GB παράγονται 1.000.000 εγγραφές των 1.000 bytes πριν από κλειδιά, μεταδεδομένα, αντίγραφα και συμπίεση. Ο πραγματικός χώρος στον δίσκο διαφέρει. Με νέα φόρτωση, η επιτυχία απαιτεί τον προβλεπόμενο αριθμό επιτυχημένων εισαγωγών, flush και αναμονή compactions.
-3. **startup**. Το πρώτο διάστημα εκκίνησης του client καταγράφεται χωριστά. Η συλλογή CPU, RAM και δικτύου ξεκινά εδώ. Η αρχική φόρτωση και το τελικό cleanup δεν περιλαμβάνονται στις μετρήσεις πόρων.
-4. **warmup**. Η προαιρετική προθέρμανση διατηρείται στα CSV. Οι φάσεις startup και warmup εξαιρούνται από το `result.phases` και τη βασική παρουσίαση αποτελεσμάτων.
-5. **before**. Αρχική μέτρηση με σταθερό πλήθος κόμβων. Για πείραμα χωρίς αλλαγή είναι η μοναδική κύρια φάση.
-6. **transition**. Με συνεχή παραγωγή φορτίου προστίθεται ή αφαιρείται ένας κόμβος. Η προσθήκη περιλαμβάνει τον χρόνο εκκίνησης και bootstrap έως την ετοιμότητα CQL. Η αφαίρεση περιμένει την ολοκλήρωση του decommission. Το `transition_seconds` χρονομετρεί την ενέργεια ανάμεσα στις δύο αναγνώσεις δικτύου. Οι αναγνώσεις αυτές ανήκουν στο ευρύτερο χρονικό παράθυρο της φάσης.
-7. **after**. Προαιρετική μέτρηση στη νέα σύνθεση. Το πρώτο διάστημα μπορεί να επικαλύπτει τη μετάβαση. Μετά το πρώτο δείγμα ακολουθεί η ζητούμενη διάρκεια σε πλήρη παράθυρα. Το cleanup στους παλιούς κόμβους, αν έχει επιλεγεί, γίνεται μετά τη διακοπή του YCSB.
+Early termination can leave partial files. Verify `complete`, operation errors, sample coverage, and `result.monitor_warnings` separately. Review usernames, IP addresses, paths, and connection parameters before sharing exports.
 
-Το `elapsed_s` και στα δύο CSV μετρά δευτερόλεπτα από την κοινή αρχή δειγματοληψίας στον client, με μονοτονικό ρολόι. Το `sec` είναι το ρολόι αναφορών του YCSB. Οι πηγές είναι ασύγχρονες. Για αντιστοίχιση χρησιμοποίησε το αναγνωριστικό εκτέλεσης, τη φάση και το πλησιέστερο διάστημα χρόνου. Μην αντιστοιχίζεις γραμμές με βάση τον αριθμό τους.
+## Connection modes
 
-## Μετρικές client
+Check `connection_mode`, `measurement.host_monitoring`, `nodes`, and `test` in the run metadata. A missing measurement is an unknown value. Treating it as zero would bias the results.
 
-- Το `ops` είναι οι λειτουργίες ανά δευτερόλεπτο όπως αναφέρονται από το YCSB. Τα `ops_mean` και `ops_min` είναι ο μέσος όρος και το ελάχιστο των αναφορών της φάσης.
-- Το `errors` αθροίζει τα counts των κατηγοριών που λήγουν σε `-FAILED` ανά διάστημα, χωρίς διπλομέτρηση των Intended. Έλεγξε επίσης το log για εξαιρέσεις.
-- Τα `read_*_ms` και `update_*_ms` είναι σε χιλιοστά δευτερολέπτου. Καταγράφονται μέσος χρόνος και όσα p90, p99, p99.9, p99.99 παρέχει η αναφορά του YCSB 0.17.0. Οι στήλες `p999` και `p9999` αντιστοιχούν στα δύο τελευταία. Στο workload C οι στήλες update μένουν κενές.
-- Για στόχο μεγαλύτερο του μηδενός χρησιμοποιείται το Intended latency, με αφετηρία την προγραμματισμένη έναρξη της λειτουργίας. Για στόχο 0 χρησιμοποιείται ο χρόνος από την πραγματική έναρξη. Κράτησε τον ίδιο τρόπο μέτρησης μεταξύ συστημάτων.
-- Το παράθυρο έχει ονομαστική διάρκεια 5 s και αποδίδεται στη φάση κατά την παραλαβή του. Το `boundary=1` επισημαίνει την πρώτη αναφορά στη μετάβαση και μετά τη μετάβαση. Οι βασικές συνόψεις τις περιλαμβάνουν. Μπορείς να τις εξαιρέσεις σε δεύτερη ανάλυση. Μια πολύ σύντομη μετάβαση μπορεί να μην περιέχει πλήρη αναφορά YCSB.
-- Το `read_p99_median_ms` είναι η διάμεσος των p99 ανά παράθυρο. Το `read_p99_worst_ms` είναι το μεγαλύτερο από αυτά. Το ίδιο ισχύει για update. **Δεν υπολογίζεται ενιαίο p99 ολόκληρης της φάσης.** Για αυτό απαιτούνται οι επιμέρους κατανομές ή οι αρχικές παρατηρήσεις.
+- **Connect by IP** (`ip`). The controller verifies node identities over CQL. A fresh load creates a separate keyspace whose name appears in `test.keyspace`. The adapter leaves flushing, compaction, cleanup, and membership changes to the cluster operator. Allow enough warmup time for the test conditions. If SSH monitoring is off, the run contains YCSB metrics only. If enabled, SSH collects Linux host counters for each declared address.
+- **Manage with Docker** (`managed`). The controller manages Cassandra through SSH and Docker. A fresh load replaces the `ycsb` keyspace. Host monitoring runs throughout the measurement period. Container statistics require readable cgroup v2 counters and an active container.
 
-## Μετρικές πόρων
+The browser is outside the measurement path. Keep the controller's capacity and network location consistent across runs. For independent host measurements, use one database node per physical or virtual host.
 
-Ο συλλέκτης διαβάζει αθροιστικούς μετρητές του Linux ανά περίπου 5 s και επιπλέον στα όρια φάσεων. Οι ρυθμοί προκύπτουν από διαφορές δύο δειγμάτων και το πραγματικό διάστημα `interval_s` του κόμβου. Δείγματα που απέχουν λιγότερο από 50 ms παραλείπονται. Η σύνδεση SSH, οι υπόλοιπες υπηρεσίες του host και η εφαρμογή βάσης μπορούν να επηρεάσουν την παρατήρηση.
+## Timing and phases
 
-| Στήλη | Ερμηνεία |
-|---|---|
-| `cpu_pct` | Ποσοστό χρήσης όλων των λογικών επεξεργαστών του host από το /proc/stat. Εξαιρούνται idle, iowait και steal |
-| `iowait_pct`, `steal_pct` | Χρόνος αναμονής I/O και χρόνος που αφαιρέθηκε από την εικονική CPU |
-| `ram_used_mib`, `ram_pct` | MemTotal μείον MemAvailable, σε MiB και ποσοστό της συνολικής μνήμης |
-| `rx_bytes`, `tx_bytes` | Bytes λήψης και αποστολής στο διάστημα, στη διεπαφή με την IP του κόμβου |
-| `rx_mbps`, `tx_mbps` | 8 × διαφορά bytes / πραγματικά δευτερόλεπτα / 1.000.000, σε Mbit/s |
-| `container_cpu_cores` | Διαφορά usage_usec / διάρκεια σε μικροδευτερόλεπτα. Τιμή 1,5 ισοδυναμεί με μέση απασχόληση 1,5 λογικού πυρήνα |
-| `container_ram_mib` | memory.current σε MiB, μαζί με τη μνήμη cache που χρεώνεται στο cgroup |
+1. **Preparation.** Check the YCSB installation and cluster. For managed topology changes, stage the joining node's image or verify replication requirements for removal.
+2. **Load or reuse.** Each logical GB represents 1,000,000 records, each with ten 100-byte fields. Keys, metadata, replication, compression, and temporary files affect disk usage. The runner checks successful inserts before recording a fresh dataset as reusable. Managed Cassandra also flushes the table data and waits for pending compactions.
+3. **YCSB startup** (`startup`). Record the first status interval separately. Host monitoring starts here when enabled. The initial data load and final cleanup fall outside resource sampling.
+4. **Warmup** (`warmup`). Optional. The CSV files retain startup and warmup samples. The main workload summary in `result.phases` excludes them.
+5. **Baseline** (`before`). Measure the initial topology. This is the only primary phase for a fixed cluster.
+6. **Transition** (`transition`). Keep generating load during a managed addition or removal. Addition covers launch and bootstrap until Cassandra reports CQL readiness. Removal waits for decommission to complete. The timer for `transition_seconds` starts after the initial network counter read and stops before the final read. Both reads occur within the wider transition phase.
+7. **After change** (`after`). Optional. The first reporting window can overlap the transition. The runner waits for that report before measuring the requested duration in full windows. When selected, cleanup on the original nodes follows YCSB shutdown.
 
-Οι μετρήσεις container προϋποθέτουν αναγνώσιμο cgroup v2 και ενεργό container. Κενό πεδίο ή παύλα σημαίνει μη διαθέσιμη τιμή. Τα στοιχεία host και container έχουν διαφορετικό εύρος. Η κίνηση δικτύου αφορά όλη τη διεπαφή, μαζί με το YCSB και το SSH. Για τη μετάβαση, τα `network_gb` και `network_mb_s` αφορούν RX του εισερχόμενου ή TX του εξερχόμενου κόμβου, σε δεκαδικά GB και MB/s. Η εκτίμηση αυτή περιλαμβάνει και κίνηση εκτός streaming.
+The controller uses a monotonic clock for `elapsed_s` in both CSVs. The YCSB field `sec` follows its own reporting clock. Match records using the run ID, phase, and nearest time interval. The same row number can represent different times in each file.
 
-Στο `result.resources[phase][node]` θα βρεις μέσους όρους σταθμισμένους με τη διάρκεια κάθε δείγματος, μέγιστα, πλήθος έγκυρων δειγμάτων και αθροίσματα bytes. Ο υποψήφιος νέος κόμβος παρακολουθείται ήδη πριν από την προσθήκη. Ο αφαιρεμένος παρακολουθείται μέχρι τη λήξη των μετρήσεων. Κατά την ανάλυση έλεγξε τη σύνθεση κάθε φάσης πριν αθροίσεις πόρους. Οι τιμές CPU του host δεν πρέπει να προστίθενται σαν να αντιστοιχούν σε έναν επεξεργαστή.
+## Workload measurements
 
-## Για συγκρίσιμες εκτελέσεις
+| Field | Definition |
+| --- | --- |
+| `ops` | Current operations per second reported by YCSB |
+| `errors` | Sum of counts in categories ending in `-FAILED`, excluding duplicate `Intended-` categories |
+| `read_*_ms`, `update_*_ms` | Per-operation average and available p90, p99, p99.9, and p99.99 values in milliseconds. The last two use `p999` and `p9999` in column names. |
+| `boundary` | Set to 1 for the first report during a transition and the first report after a transition |
+| `phase` | Phase active when the controller received the report |
 
-Κράτησε σταθερά το υλικό, την τοπολογία, το λογικό μέγεθος δεδομένων, το μείγμα λειτουργιών, την κατανομή, τα threads, τον στόχο, τη διάρκεια και τη διαδικασία προθέρμανσης. Κατέγραψε την έκδοση image, τις εγγυήσεις συνέπειας και αντοχής, τη συμπίεση και τον αριθμό αντιγράφων. Ίδια ονόματα παραμέτρων μπορεί να αντιστοιχούν σε διαφορετικές εγγυήσεις ανά σύστημα. Μην αναμειγνύεις εκτελέσεις που διαφέρουν στο αν ξεκινούν με νέα φόρτωση. Επανέλαβε κάθε συνθήκη, άλλαξε τη σειρά των δοκιμών και έλεγξε ότι ο client δεν αποτελεί το όριο της απόδοσης.
+A positive throughput target uses intended latency, measured from the scheduled start of an operation. With target zero, YCSB runs without a rate cap and DBMetron uses observed latency from the actual start. Keep the same definition across experiments. Workload C has no updates, so the update columns remain empty.
+
+Each reporting window nominally covers five seconds. The summary includes boundary windows. For a sensitivity check, recompute summaries excluding rows with `boundary=1`. A short transition can finish between two reports, leaving no YCSB sample assigned to that phase.
+
+In `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum of the interval rates. Inspect the raw log for exceptions as well as the reported error count.
+
+**Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
+
+## Resource measurements
+
+The collector reads cumulative Linux counters approximately every five seconds and at phase boundaries. It computes rates from consecutive samples over the node's actual `interval_s`. It skips intervals shorter than 50 ms.
+
+| Column | Meaning |
+| --- | --- |
+| `cpu_pct` | Busy time as a percentage of all logical CPU time from `/proc/stat`, excluding idle, I/O wait, and steal time |
+| `iowait_pct`, `steal_pct` | Percentages of CPU time spent waiting for I/O and taken by the hypervisor |
+| `ram_used_mib`, `ram_pct` | `MemTotal - MemAvailable` in MiB and as a percentage of total RAM |
+| `interface` | Network interface associated with the configured node IP |
+| `rx_bytes`, `tx_bytes` | Bytes received and transmitted during the sample interval |
+| `rx_mbps`, `tx_mbps` | Decimal Mbit/s, calculated as `bytes × 8 / interval_s / 1,000,000` |
+| `container_cpu_cores` | Change in cgroup `usage_usec` divided by elapsed microseconds. A value of 1 represents one fully occupied core. |
+| `container_ram_mib` | Cgroup `memory.current` in MiB, including memory cache charged to the cgroup |
+
+Host counters include other processes. Interface traffic includes YCSB, SSH, and unrelated transfers. During a managed transition, `network_gb` and `network_mb_s` describe the joining node's RX or the leaving node's TX in decimal GB and MB/s. These values include traffic beyond Cassandra streaming.
+
+For each phase and node, `result.resources` contains time-weighted means, peaks, valid sample counts, and byte totals. A joining host is monitored before it joins. A departing host is monitored until the end of sampling. Check actual membership before aggregating hosts. When comparing hosts with different CPU counts, account for the number of logical processors represented by each host percentage.
+
+## Comparing runs
+
+- Keep hardware, topology, logical data size, operation mix, key distribution, thread counts, target, phase durations, and warmup policy consistent unless deliberately varying them.
+- Record database and image versions, compression, replication, consistency, and durability guarantees. Similar options across engines may have different semantics.
+- Separate fresh loads from reused datasets. Earlier updates persist when a dataset is reused.
+- Repeat each condition, vary the order of experiments, and verify that the controller has enough CPU and network capacity to generate the intended load.
+
+[Back to README](../README.md) · [Adapter development guide](adapters.md)
