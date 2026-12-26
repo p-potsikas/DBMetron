@@ -41,11 +41,25 @@ let catalog,
   previous = "",
   planId = 0;
 const option = (v, name = v) => '<option value="' + esc(v) + '">' + esc(name) + "</option>";
+// Right-align plain numbers so that their digits line up.
+const figure = (v) => /^(-?[\d,]+(\.\d+)?|—)$/.test(String(v));
 const table = (heads, rows) =>
   '<div class="scroll"><table><thead><tr>' +
-  heads.map((h) => "<th>" + esc(h) + "</th>").join("") +
+  heads
+    .map(
+      (h, i) =>
+        "<th" + (rows.length && figure(rows[0][i]) ? ' class="num"' : "") + ">" + esc(h) + "</th>",
+    )
+    .join("") +
   "</tr></thead><tbody>" +
-  rows.map((r) => "<tr>" + r.map((v) => "<td>" + esc(v) + "</td>").join("") + "</tr>").join("") +
+  rows
+    .map(
+      (r) =>
+        "<tr>" +
+        r.map((v) => "<td" + (figure(v) ? ' class="num"' : "") + ">" + esc(v) + "</td>").join("") +
+        "</tr>",
+    )
+    .join("") +
   "</tbody></table></div>";
 function message(msg = "", error = true) {
   $("msg").hidden = !msg;
@@ -98,6 +112,7 @@ function page() {
   if (id === "results") runs().catch((e) => message(e.message));
   if (id === "experiment") preview();
   if (id === "monitor" && job.series) monitor();
+  if (cfg) renderLock();
   window.scrollTo(0, 0);
 }
 function input(s, id, v) {
@@ -576,6 +591,7 @@ function prepareForm() {
   prepareMix();
   executionControls();
   targets();
+  formReady = true;
 }
 function targets() {
   const action = $("action").value,
@@ -626,7 +642,10 @@ function test() {
 }
 async function preview() {
   const current = ++planId;
+  renderSummary();
+  $("est").classList.remove("problem");
   if (dirty) {
+    $("est").classList.add("problem");
     $("est").textContent = "Save your changes in Infrastructure first.";
     return;
   }
@@ -659,32 +678,37 @@ async function preview() {
         ? " Latency is measured from the scheduled start time."
         : " Latency is measured from the actual start time.");
   } catch (e) {
-    if (current === planId) $("est").textContent = e.message;
+    if (current !== planId) return;
+    $("est").classList.add("problem");
+    $("est").textContent = e.message;
   }
 }
 function controls() {
   const n = $("nodes").children.length,
     active = job.state.active.length,
     saved = cfg.nodes.length > 0;
-  const off = dirty || busy || !saved || provisioning;
+  const off = dirty || held() || !saved || provisioning;
   $("nodeCount").textContent = n;
   $("noNodes").hidden = n > 0;
   $("pending").textContent = dirty ? "Unsaved changes" : "";
   document
     .querySelectorAll(".edit,#nodes input,#cluster input,#cluster select")
-    .forEach((x) => (x.disabled = busy || provisioning));
+    .forEach((x) => (x.disabled = held() || provisioning));
+  for (const id of ["count", "wsel", "bulkIps", "bulkUser"]) $(id).disabled = held() || provisioning;
+  $("experimentLock").disabled = held();
   $("start").disabled = off;
   $("stop").disabled = off || !active || job.state.stopped;
   $("nst").disabled = dirty || !active || provisioning;
   $("chk").disabled = off;
   $("wipe").disabled = off;
   $("run").disabled = off || !active || job.state.stopped;
-  $("cancel").disabled = !busy || job.engine !== (mode === "ip" ? engine + ".ip" : engine);
-  $("modeIp").disabled = $("modeManaged").disabled = busy || connecting;
-  $("connect").disabled = busy || connecting;
+  $("cancel").disabled =
+    !busy || job.cancelling || job.engine !== (mode === "ip" ? engine + ".ip" : engine);
+  $("modeIp").disabled = $("modeManaged").disabled = held() || connecting;
+  $("connect").disabled = held() || connecting;
   $("ipPanel")
     .querySelectorAll("button,input,textarea")
-    .forEach((el) => (el.disabled = busy || connecting));
+    .forEach((el) => (el.disabled = held() || connecting));
   $("toMonitor").hidden =
     dirty || !saved || !cfg.cluster.ssh_user || connecting || job.state.profile !== cfg.profile;
   $("expansion").hidden = mode !== "managed" || !schema.supports_join || !active || job.state.stopped;
@@ -707,8 +731,8 @@ function controls() {
     !dirty &&
     !connecting &&
     (mode === "managed" || (cfg.cluster.ssh_user && cfg.profile === job.state.profile));
-  $("record").disabled = $("duration").disabled = busy || !canRecord;
-  $("recordInfo").textContent = busy
+  $("record").disabled = $("duration").disabled = held() || !canRecord;
+  $("recordInfo").textContent = held()
     ? "One job can run at a time."
     : canRecord
       ? "Sample CPU, RAM and network traffic on all " +
@@ -719,7 +743,11 @@ function controls() {
       : mode === "ip"
         ? "Enable SSH monitoring in Infrastructure and select Check and connect."
         : "Add and save the hosts in Infrastructure.";
-  $("cancel").textContent = busy && job.kind === "recording" ? "Stop recording" : "Cancel job";
+  $("cancel").textContent = job.cancelling
+    ? "Stopping…"
+    : busy && job.kind === "recording"
+      ? "Stop recording"
+      : "Cancel job";
 
   $("ipStatus").textContent = connecting
     ? "Checking connections…"
@@ -745,15 +773,15 @@ function controls() {
     }
   }
   threadControls();
-  $("useSavedThreads").disabled = busy || dirty || provisioning;
+  $("useSavedThreads").disabled = held() || dirty || provisioning;
   $("calibrate").disabled = $("run").disabled || provisioning;
-  $("engine").disabled = busy || connecting || provisioning;
+  $("engine").disabled = held() || connecting || provisioning;
   document
     .querySelectorAll(".nodeButtons button")
-    .forEach((el) => (el.disabled = busy || provisioning || connecting));
+    .forEach((el) => (el.disabled = held() || provisioning || connecting));
   $("nodeSetup").hidden = mode === "ip" && !$("sshEnabled").checked && !sshSession;
   $("disconnectSSH").hidden = !sshSession;
-  $("disconnectSSH").disabled = busy || provisioning || connecting;
+  $("disconnectSSH").disabled = held() || provisioning || connecting;
   $("nodeHelp").textContent =
     mode === "managed"
       ? dirty || !saved
@@ -761,17 +789,19 @@ function controls() {
         : "Blank SSH port and key fields use OpenSSH defaults. Named keys must be filenames such as id_ed25519 in ~/.ssh."
       : "Check monitoring before saving a connection. Confirm new SSH fingerprints with the node administrator.";
   $("inspectHosts").disabled = $("verifyHosts").disabled =
-    busy || connecting || provisioning || (mode === "managed" && (dirty || !saved));
+    held() || connecting || provisioning || (mode === "managed" && (dirty || !saved));
   $("packageList")
     .querySelectorAll("input")
-    .forEach((el) => (el.disabled = busy || connecting || provisioning));
+    .forEach((el) => (el.disabled = held() || connecting || provisioning));
   selection();
   if (provisioning) {
     for (const id of ["modeIp", "modeManaged", "record", "run", "connect"]) $(id).disabled = true;
     $("ipPanel")
       .querySelectorAll("button,input,textarea,select")
       .forEach((el) => (el.disabled = true));
-  } else $("auth").disabled = busy || connecting;
+  } else $("auth").disabled = held() || connecting;
+  renderSummary();
+  renderLock();
 }
 async function check() {
   $("checks").innerHTML = "<p>Checking SSH access…</p>";
@@ -803,8 +833,17 @@ async function check() {
     .forEach((t) => (t.className = "wraptext" + (t.textContent === "OK" ? "" : " warn")));
 }
 async function start(url, params) {
-  await api(url, params);
-  location.hash = "monitor";
+  // Lock before the request so that a second click cannot change the submitted settings.
+  starting = true;
+  controls();
+  try {
+    await api(url, params);
+    location.hash = "monitor";
+    await tick();
+  } finally {
+    starting = false;
+    controls();
+  }
 }
 function clearReview() {
   review = null;
@@ -1765,14 +1804,14 @@ function tuningReport(data, live = null) {
         modeTitle(phase),
         n,
         good.length + " / " + opts.repeats,
-        fmt(median, 1),
-        good.length ? fmt(Math.max(...good.map((r) => r.p99_ms))) : "—",
+        num(median),
+        good.length ? num(Math.max(...good.map((r) => r.p99_ms))) : "—",
         failures
           ? failures + " failed"
           : winner
-            ? "Highest median"
+            ? "Best"
             : best
-              ? "Eligible"
+              ? fmt((100 * best.ops) / scores[phase][0].ops, 0) + "% of best"
               : data.status === "timed_out"
                 ? "Interrupted"
                 : "Pending",
@@ -1804,7 +1843,6 @@ function tuningReport(data, live = null) {
       "% saturation threshold · " +
       fmt(opts.repeats, 0) +
       " samples per count</p>";
-  html += throughputPlot(opts.threads, points, live);
   if (data.status === "timed_out") {
     html +=
       '<p class="warn">' +
@@ -1832,7 +1870,7 @@ function tuningReport(data, live = null) {
           const detail =
             item.source === "configured"
               ? "Configured fallback · no valid samples"
-              : fmt(item.ops, 1) +
+              : num(item.ops) +
                 " ops/s · " +
                 (item.samples ?? opts.repeats) +
                 " / " +
@@ -1858,9 +1896,15 @@ function tuningReport(data, live = null) {
       html +=
         '<p class="mut">A winner is at the upper end of the range. Test higher counts before drawing a conclusion.</p>';
   }
-  if (summary.length)
-    html += table(["Phase", "Threads", "Trials", "Median ops/s", "Worst p99 (ms)", "Result"], summary);
-  return html;
+  return (
+    html +
+    '<div class="tuneSplit">' +
+    throughputPlot(opts.threads, points, live) +
+    (summary.length
+      ? table(["Phase", "Threads", "Trials", "Median ops/s", "Worst p99 (ms)", "Result"], summary)
+      : "") +
+    "</div>"
+  );
 }
 function renderCalibration() {
   const data = job.calibration;
@@ -2297,7 +2341,8 @@ function bindActions() {
       sudo_passwords: passwords,
     });
   });
-  bind("cancel", () => api("cancel", {}));
+  bind("cancel", requestCancel);
+  bindLock();
   bind("refresh", runs);
   $("engine").onclick = () => {
     $("dismiss").hidden = false;
@@ -2315,85 +2360,106 @@ function bindActions() {
 function chart(rows) {
   if (!rows.length) return '<p class="empty">Charts will appear after the first sample.</p>';
   const start = rows[0].sec,
-    last = rows.at(-1).sec;
-  const x = (t) => 78 + ((t - start) / Math.max(1, last - start)) * 904;
-  function plot(title, keys) {
-    const max = Math.max(...rows.flatMap((r) => keys.map((k) => r[k] || 0))) || 1;
-    const y = (v) => 120 - (v / max) * 100;
-    let s = '<svg viewBox="0 0 1000 148" role="img" aria-label="' + title + '">';
-    for (const v of [0, max / 2, max])
+    last = rows.at(-1).sec,
+    end = Math.max(last, start + 1);
+  const x = (t) => 78 + ((t - start) / (end - start)) * 904;
+  // Consecutive samples of one phase form a band. A load and a run are separate measurements.
+  const bands = [];
+  for (const r of rows) {
+    if (bands.at(-1)?.phase === r.phase) bands.at(-1).to = r.sec;
+    else bands.push({ phase: r.phase, from: r.sec, to: r.sec });
+  }
+  function plot(title, unit, keys) {
+    const series = keys
+      .filter(([key]) => rows.some((r) => r[key] != null))
+      .map(([key, name, color]) => ({ name, color, values: rows.map((r) => [r.sec, r[key]]) }));
+    if (!series.length) return "";
+    const top = axisTop(Math.max(...series.flatMap((s) => s.values.map((p) => p[1] ?? 0))));
+    const y = (v) => 206 - (v / top) * 172;
+    let s =
+      '<svg viewBox="0 0 1000 244" role="img" aria-label="' +
+      title +
+      '"' +
+      registerFigure({
+        width: 1000,
+        left: 78,
+        right: 982,
+        min: start,
+        max: end,
+        series,
+        xLabel: "Seconds",
+      }) +
+      ">";
+    bands.forEach((band, i) => {
+      const left = i ? (x(bands[i - 1].to) + x(band.from)) / 2 : x(band.from);
+      const right = i + 1 < bands.length ? (x(band.to) + x(bands[i + 1].from)) / 2 : x(band.to);
+      s +=
+        '<rect x="' +
+        left +
+        '" y="24" height="182" width="' +
+        Math.max(3, right - left) +
+        '" ' +
+        (band.phase === "transition"
+          ? 'fill="var(--warn)" opacity=".16"'
+          : 'fill="var(--mut)" opacity="' + (i % 2 ? 0 : 0.07) + '"') +
+        "/>";
+      const name = label[band.phase] || band.phase;
+      if (right - left > name.length * 7)
+        s += '<text x="' + (left + 6) + '" y="17" class="band">' + esc(name) + "</text>";
+    });
+    for (const v of ticks(0, top))
       s +=
         '<path d="M78 ' +
         y(v) +
         ' H982" stroke="var(--line)"/><text x="69" y="' +
         (y(v) + 4) +
         '" text-anchor="end">' +
-        fmt(v, 2) +
+        fmt(v) +
         "</text>";
-    const tr = rows.filter((r) => r.phase === "transition");
-    if (tr.length)
-      s +=
-        '<rect x="' +
-        x(tr[0].sec) +
-        '" y="12" height="108" width="' +
-        Math.max(3, x(tr.at(-1).sec) - x(tr[0].sec)) +
-        '" fill="#edb34d" opacity=".18"/>';
-    keys.forEach((key, i) => {
+    for (const t of ticks(start, end, 6))
+      s += '<text x="' + x(t) + '" y="225" text-anchor="middle">' + fmt(t) + "</text>";
+    s += '<text x="530" y="241" text-anchor="middle">Seconds since YCSB started</text>';
+    for (const { color, values } of series) {
       let path = "",
-        pen = false;
-      for (const r of rows) {
-        if (r[key] == null) {
-          pen = false;
-          continue;
+        phase = null;
+      values.forEach(([t, v], i) => {
+        if (v == null) {
+          phase = null;
+          return;
         }
-        path += (pen ? "L" : "M") + x(r.sec) + " " + y(r[key]) + " ";
-        pen = true;
-      }
-      const color = opColors[opKeys.indexOf(key.split("_")[0])] || opColors[0];
-      s += '<path fill="none" stroke="' + color + '" stroke-width="2.4" d="' + path + '"/>';
-      if (rows.length < 80)
-        for (const r of rows)
-          if (r[key] != null)
-            s +=
-              '<circle cx="' +
-              x(r.sec) +
-              '" cy="' +
-              y(r[key]) +
-              '" r="3" fill="' +
-              color +
-              '"><title>' +
-              r.sec +
-              " s · " +
-              fmt(r[key]) +
-              "</title></circle>";
-    });
+        path += (phase === rows[i].phase ? "L" : "M") + x(t) + " " + y(v) + " ";
+        phase = rows[i].phase;
+      });
+      s +=
+        '<path fill="none" stroke="' +
+        color +
+        '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="' +
+        path +
+        '"/>';
+    }
     return (
-      "<h3>" +
+      "<div><h3>" +
       title +
-      '</h3><div class="scroll">' +
+      " · " +
+      unit +
+      "</h3>" +
+      '<div class="traceKey">' +
+      legend(series) +
+      "</div>" +
+      '<div class="scroll">' +
       s +
-      '<text x="78" y="141">' +
-      start +
-      ' s</text><text x="982" y="141" text-anchor="end">' +
-      last +
-      " s</text></svg></div>"
+      "</svg></div></div>"
     );
   }
   return (
-    plot("Throughput · ops/s", ["ops"]) +
+    '<div class="chartPair">' +
+    plot("Throughput", "ops/s", [["ops", "Throughput", opColors[0]]]) +
     plot(
-      "p99 · ms",
-      opKeys.map((k) => k + "_p99_ms"),
+      "p99 latency",
+      "ms",
+      opKeys.map((k, i) => [k + "_p99_ms", operations[k], opColors[i]]),
     ) +
-    '<p class="mut">' +
-    opKeys
-      .map((k, i) =>
-        rows.some((r) => r[k + "_p99_ms"] != null)
-          ? '<b style="color:' + opColors[i] + '">● ' + operations[k] + "</b> &nbsp; "
-          : "",
-      )
-      .join("") +
-    "Shading marks the topology change.</p>"
+    "</div>"
   );
 }
 const hostMetrics = [
@@ -2406,7 +2472,7 @@ const hostMetrics = [
   ["container_ram_mib", "Container RAM (MiB)"],
 ];
 const hostHeads = hostMetrics.map(([key, title]) => title);
-const hostValues = (r, suffix = "") => hostMetrics.map(([key]) => fmt(r[key + suffix]));
+const hostValues = (r, suffix = "") => hostMetrics.map(([key]) => num(r[key + suffix]));
 function sparkline(samples, key) {
   const values = samples.map((r) => r[key]);
   if (!values.some((v) => v != null)) return "";
@@ -2471,10 +2537,14 @@ function hostCards() {
           "<div><span>" +
           title +
           "</span><strong>" +
-          fmt(row[key], key.endsWith("pct") ? 1 : 3) +
+          num(row[key]) +
           " <small>" +
           unit +
+          (key.endsWith("pct") && row[key] >= 90 ? ' · <b class="warn">High</b>' : "") +
           "</small></strong>" +
+          (key.endsWith("pct")
+            ? '<div class="meter"><div style="width:' + Math.min(100, row[key] || 0) + '%"></div></div>'
+            : "") +
           sparkline(job.trends[name] || [], key) +
           "</div>";
       }
@@ -2529,7 +2599,7 @@ setInterval(() => {
 function renderProgress() {
   batchProgress();
   const p = job.progress;
-  $("liveYcsb").hidden = !p;
+  $("liveYcsb").hidden = $("liveOutput").hidden = !p;
   if (!p) return;
   $("overallPct").textContent = fmt(p.percent, 1) + "%";
   $("overallBar").value = p.percent;
@@ -2574,19 +2644,10 @@ function monitor() {
   const resourcesOnly = !!job.kind || !job.series.length;
   $("performance").hidden = $("kpis").hidden = resourcesOnly;
   $("recordPanel").hidden = busy;
-  const r = job.series.at(-1) || {};
   $("phase").textContent = [job.title, label[job.status], busy ? label[job.phase] : ""]
     .filter(Boolean)
     .join(" · ");
-  $("kpis").innerHTML = [
-    ["Throughput · ops/s", r.ops],
-    ...opKeys
-      .filter((k) => r[k + "_p99_ms"] != null)
-      .map((k) => [operations[k] + " p99 · ms", r[k + "_p99_ms"]]),
-    ["Interval errors", r.errors],
-  ]
-    .map(([k, v]) => "<div>" + k + "<strong>" + fmt(v) + "</strong></div>")
-    .join("");
+  $("kpis").innerHTML = resourcesOnly ? "" : kpiTiles();
   $("chart").innerHTML = chart(job.series);
   const latest = Object.values(job.latest);
   const columns = mode === "ip" ? 5 : hostHeads.length;
@@ -2639,8 +2700,6 @@ function historyItem(m) {
         : m.status === "cancelled"
           ? "Cancelled"
           : "Incomplete";
-  const action =
-    t.action === "add" ? "+ " + t.node : t.action === "remove" ? "− " + t.node : "Fixed topology";
   const phases = ["observe", "load", "before", "transition", "after"];
   const availableOps = opKeys.filter((k) =>
     Object.values(ph).some((p) => p[k + "_p99_median_ms"] != null),
@@ -2652,11 +2711,8 @@ function historyItem(m) {
       return [
         label[k],
         p.intervals,
-        fmt(p.ops_mean),
-        ...availableOps.flatMap((k) => [
-          fmt(p[k + "_p99_median_ms"], 4),
-          fmt(p[k + "_p99_worst_ms"], 4),
-        ]),
+        num(p.ops_mean),
+        ...availableOps.flatMap((k) => [num(p[k + "_p99_median_ms"]), num(p[k + "_p99_worst_ms"])]),
         fmt(p.errors),
       ];
     });
@@ -2679,47 +2735,14 @@ function historyItem(m) {
       ...hostValues(v, "_peak").slice(0, columns),
     ]),
   );
-  const dt = m.started ? new Date(m.started).toLocaleString("en-US") : m.id;
   let html =
     '<section class="runRow">' +
     runSelector(m) +
     '<details class="run" data-run="' +
     esc(m.id) +
-    '"><summary><strong>' +
-    esc(dt) +
-    "</strong><span>" +
-    esc(m.database) +
-    "</span><span>" +
-    (t.workload ? esc(t.workload) + " · " : "") +
-    (t.execution_mode
-      ? esc(modeNames[t.execution_mode]) +
-        " · " +
-        (t.target ? fmt(t.target, 0) + " ops/s" : "Uncapped") +
-        " · "
-      : "") +
-    (m.kind === "calibration"
-      ? "Thread calibration"
-      : m.kind === "recording"
-        ? "Host recording"
-        : m.kind === "join"
-          ? "Managed join"
-          : fmt(t.gb) + " GB") +
-    " · " +
-    fmt(m.nodes?.length) +
-    (m.nodes?.length === 1 ? " node" : " nodes") +
-    "</span><span>" +
-    esc(
-      m.kind === "join"
-        ? "+ " + m.peer.name
-        : m.kind === "recording"
-          ? fmt(m.elapsed_s, 1) + " s"
-          : action,
-    ) +
-    '</span><span class="' +
-    (m.complete && state === "Completed" ? "tag" : "warn") +
-    '">' +
-    state +
-    "</span></summary>";
+    '"><summary>' +
+    runCells(m, state) +
+    "</summary>";
   html += '<p class="mut">' + esc(m.id) + "</p>";
   if (m.elapsed_s != null && !m.kind) html += "<p>Elapsed time · " + durationText(m.elapsed_s) + "</p>";
   if (m.kind && m.connection_mode === "managed") {
@@ -2837,12 +2860,11 @@ function historyItem(m) {
 async function runs() {
   const items = await api("runs"),
     open = [...document.querySelectorAll(".run[open]")].map((e) => e.dataset.run);
-  $("runs").innerHTML =
-    items
-      .filter((item) => item.engine === engine)
-      .map(historyItem)
-      .join("") || '<section class="empty">No results yet.</section>';
-  const currentItems = items.filter((item) => item.engine === engine);
+  const shown = items.filter((item) => item.engine === engine);
+  $("runs").innerHTML = shown.length
+    ? runHeader() + shown.map(historyItem).join("")
+    : '<section class="empty">No results yet.</section>';
+  const currentItems = shown;
   setupResults(currentItems);
   renderStudies(currentItems);
   document.querySelectorAll(".run").forEach((e) => {
@@ -2873,6 +2895,7 @@ async function tick() {
     j = await api("job");
   if (key !== engine || previousMode !== mode) return;
   const change = JSON.stringify(j.state) !== JSON.stringify(job.state);
+  noteStatus(j);
   job = j;
   lastTimingUpdate = performance.now();
   busy = j.status === "running";
@@ -2937,6 +2960,7 @@ async function selectEngine(key, requestedMode = mode) {
     /* Storage is optional. */
   }
   schema = mode === "ip" ? catalog.ip_engines[key] : catalog.engines[key];
+  formReady = false;
   cfg = await api("config");
   $("engine").textContent = schema.label + "  ▾";
   $("checks").replaceChildren();
@@ -2947,6 +2971,7 @@ async function selectEngine(key, requestedMode = mode) {
   page();
 }
 async function init() {
+  fillGlossary();
   catalog = await api("engines");
   $("ver").textContent = "v" + catalog.version;
   $("interval").textContent = "Sampling interval · " + catalog.interval + " s";

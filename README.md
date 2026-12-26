@@ -484,6 +484,8 @@ The first YCSB status interval counts toward the baseline. Warmup is zero. This 
 
 ### Live YCSB progress
 
+**Settings lock while a job runs.** Every page shows a status bar with the current phase, progress and time left. The Infrastructure and Experiment controls stay locked in every open browser until the job finishes. The Experiment page lists the settings of the running test. You can close the page without stopping the job. **Cancel job** asks for confirmation.
+
 **Monitor** shows **Run elapsed time**, **Estimated run time left** (hours, minutes and seconds) and **Estimated run finish** in the browser's local time. Reopening the dashboard during a run resumes the same clock. Completed experiments show their total elapsed time in **Results** and store it as `elapsed_s` in `run.json`.
 
 During a series the monitor also shows the current run, target, repetition, overall progress and series elapsed time. The estimated finish applies to the current run. Count-based estimates follow the measured operation rate. Hybrid uses the shorter estimate. **Show raw YCSB estimates** reveals the client's projection for its full operation budget. That projection can be many hours even when the timed phase will finish in minutes. The original logs are always preserved.

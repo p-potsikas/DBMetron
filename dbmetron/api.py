@@ -40,6 +40,35 @@ FILES = (
 )
 
 
+# Settings of the running test for every open dashboard. Reset details stay on the controller.
+TEST_FIELDS = (
+    "workload",
+    "mix",
+    "maxscanlength",
+    "distribution",
+    "access_order",
+    "gb",
+    "target",
+    "threads",
+    "load_threads",
+    "thread_mode",
+    "rf",
+    "cl",
+    "compression",
+    "warmup",
+    "before",
+    "after",
+    "action",
+    "node",
+    "execution_mode",
+    "repetitions",
+    "operation_count",
+    "sweep_rates",
+    "dataset_sizes",
+    "dataset_passes",
+)
+
+
 def create_app(root=DATA):
     app = Flask(__name__, static_folder="web", static_url_path="/assets")
     app.json.sort_keys = False
@@ -381,6 +410,7 @@ def create_app(root=DATA):
         with JOB.lock:
             visible = JOB.engine in ("", s.job_key)
             deadline = JOB.calibration_deadline
+            test = JOB.timer.test if visible and JOB.timer else None
             return jsonify(
                 title=JOB.title if visible or JOB.busy() else "",
                 status=JOB.status if visible or JOB.busy() else "idle",
@@ -394,6 +424,8 @@ def create_app(root=DATA):
                 if visible and JOB.batch
                 else None,
                 engine=JOB.engine,
+                cancelling=JOB.busy() and JOB.cancelled.is_set(),
+                test={k: test[k] for k in TEST_FIELDS if k in test} if test else None,
                 log=JOB.log[-400:] if visible else [],
                 series=JOB.series[-720:] if visible else [],
                 latest=JOB.latest.copy() if visible else {},

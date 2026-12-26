@@ -143,13 +143,19 @@ function executionSummary(plan, t, cold) {
       (cold ? " Cassandra restarts on every listed host for each run." : "");
   return info;
 }
+// Overall position. A series counts its finished runs as well as the current one.
+function seriesPercent() {
+  const b = job.batch,
+    current = job.progress?.percent;
+  if (!b) return current ?? null;
+  return (100 * (b.index - 1 + (job.status === "done" ? 1 : (current || 0) / 100))) / b.total;
+}
 function batchProgress() {
   const b = job.batch,
     el = $("seriesProgress");
   el.hidden = !b;
   if (!b) return;
-  const complete = job.status === "done",
-    pct = (100 * (b.index - 1 + (complete ? 1 : (job.progress?.percent || 0) / 100))) / b.total;
+  const pct = seriesPercent();
   el.innerHTML =
     '<div class="section-title"><h2>Series · ' +
     b.index +
@@ -210,26 +216,27 @@ function lineFigure(title, series, xLabel, fixed = 0, xmin = 0) {
       if (Number.isFinite(y)) ymax = Math.max(ymax, y);
     }
   xmax = xmax || 1;
-  ymax = ymax || 1;
+  ymax = fixed && ymax <= fixed ? fixed : axisTop(ymax);
   if (xmin >= xmax) xmin = 0;
   const x = (v) => 73 + ((v - xmin) / (xmax - xmin)) * 438,
     y = (v) => 172 - (v / ymax) * 150;
-  let svg = '<svg viewBox="0 0 540 218" role="img" aria-label="' + esc(title) + '">';
-  for (const f of [0, 0.25, 0.5, 0.75, 1]) {
-    const top = y(ymax * f);
+  let svg =
+    '<svg viewBox="0 0 540 218" role="img" aria-label="' +
+    esc(title) +
+    '"' +
+    registerFigure({ width: 540, left: 73, right: 511, min: xmin, max: xmax, series: valid, xLabel }) +
+    ">";
+  for (const v of ticks(0, ymax))
     svg +=
       '<path d="M73 ' +
-      top +
+      y(v) +
       ' H511" stroke="var(--line)"/><text x="66" y="' +
-      (top + 4) +
+      (y(v) + 4) +
       '" text-anchor="end">' +
-      fmt(ymax * f, 2) +
-      '</text><text x="' +
-      x(xmin + (xmax - xmin) * f) +
-      '" y="191" text-anchor="middle">' +
-      fmt(xmin + (xmax - xmin) * f, 1) +
+      fmt(v) +
       "</text>";
-  }
+  for (const v of ticks(xmin, xmax))
+    svg += '<text x="' + x(v) + '" y="191" text-anchor="middle">' + fmt(v) + "</text>";
   svg += '<text x="292" y="212" text-anchor="middle">' + esc(xLabel) + "</text>";
   for (const s of valid) {
     let d = "",
@@ -242,35 +249,19 @@ function lineFigure(title, series, xLabel, fixed = 0, xmin = 0) {
       }
       d += (pen ? "L" : "M") + x(a).toFixed(2) + " " + y(b).toFixed(2) + " ";
       pen = true;
-      if (s.values.length * valid.length <= 4000)
-        dots +=
-          '<circle cx="' +
-          x(a) +
-          '" cy="' +
-          y(b) +
-          '" r="' +
-          (s.values.length < 60 ? 3 : 1.6) +
-          '" fill="' +
-          s.color +
-          '"><title>' +
-          esc(s.name) +
-          " · " +
-          fmt(a, 2) +
-          " → " +
-          fmt(b, 4) +
-          "</title></circle>";
+      // Dots mark real settings in a sweep. Dense timelines read better as lines with a tooltip.
+      if (s.values.length < 14)
+        dots += '<circle cx="' + x(a) + '" cy="' + y(b) + '" r="4" fill="' + s.color + '"/>';
     }
     svg +=
       '<path fill="none" stroke="' +
       s.color +
-      '" stroke-width="2.2" stroke-linejoin="round" d="' +
+      '" stroke-width="2" stroke-linejoin="round" d="' +
       d +
       '"/>' +
       dots;
   }
-  const key = valid
-    .map((s) => '<span style="color:' + s.color + '">● ' + esc(s.name) + "</span>")
-    .join(" ");
+  const key = legend(valid);
   return (
     '<div class="lineFigure"><h3>' +
     esc(title) +
@@ -341,8 +332,19 @@ const jmxKeys = [
 ];
 const jmxNote =
   "GC and completed work are changes per sampling interval. Pending tasks and live SSTables are point readings. Gaps indicate missing samples.";
+const jmxMain = ["heap_pct", "gc_ms", "pending_compactions", "compacted_mib", "storage_mib"];
+// Live charts are redrawn on every sample, so remember whether the extra readings are open.
+let jmxExpanded = false;
+document.addEventListener(
+  "toggle",
+  (e) => {
+    if (e.target.matches?.("#jmxPlots .jmxMore")) jmxExpanded = e.target.open;
+  },
+  true,
+);
 function jmxFigures(sources, live = false) {
-  let html = "";
+  let html = "",
+    more = "";
   const firstTimes = sources.filter((s) => s.rows.length).map((s) => s.rows[0][0]);
   const start =
     live && firstTimes.length && sources.some((s) => s.rows.length >= job.jmx.limit)
@@ -353,12 +355,20 @@ function jmxFigures(sources, live = false) {
       const idx = fields.indexOf(key);
       const values = idx < 0 ? [] : rows.map((r) => [r[0], r[idx + 1]]);
       const current = values.at(-1)?.[1];
-      return { color, values, name: live ? name + " · " + fmt(current, 5) : name };
+      return { color, values, name: live ? name + " · " + num(current) : name };
     });
     const title = hostNames[key] + (counters.includes(key) ? " per interval" : "");
     const plot = lineFigure(title, traces, "Seconds from phase start", 0, start);
-    if (plot) html += plot;
+    if (jmxMain.includes(key)) html += plot;
+    else more += plot;
   }
+  if (more)
+    html +=
+      '<details class="traceGroup jmxMore" ' +
+      (jmxExpanded ? "open" : "") +
+      '><summary>More JMX readings</summary><div class="lineGrid">' +
+      more +
+      "</div></details>";
   if (!html)
     return '<p class="mut jmxMissing">No JMX readings for this selection. Use Verify all metrics in Infrastructure to check local JMX access.</p>';
   const notes = sources.flatMap(({ name, fields, rows }) => {
@@ -507,8 +517,7 @@ function runPanels(el, m) {
         Object.entries(costNames)
           .filter(([k]) => p[k] != null)
           .map(
-            ([k, name]) =>
-              "<div><span>" + esc(name) + "</span><strong>" + fmt(p[k], 5) + "</strong></div>",
+            ([k, name]) => "<div><span>" + esc(name) + "</span><strong>" + num(p[k]) + "</strong></div>",
           )
           .join("") +
         "</div>";
@@ -520,9 +529,9 @@ function runPanels(el, m) {
             rows.push([
               operations[op],
               name,
-              fmt(p[key + "_ms"], 5),
-              fmt(p[key + "_median_ms"], 5),
-              fmt(p[key + "_worst_ms"], 5),
+              num(p[key + "_ms"]),
+              num(p[key + "_median_ms"]),
+              num(p[key + "_worst_ms"]),
             ]);
         }
       if (rows.length)
@@ -544,7 +553,7 @@ function runPanels(el, m) {
             node,
             name,
             stat.endsWith("_end") ? "End" : stat.endsWith("_total") ? "Total" : "Mean",
-            fmt(row[stat], 5),
+            num(row[stat]),
           ]);
       }
     }
@@ -658,10 +667,10 @@ function seriesGraphs(el, m, phase) {
           ip || "Workload",
           names[key] || key,
           s.n,
-          fmt(s.mean, 5),
-          fmt(s.sd, 5),
-          fmt(s.low, 5),
-          fmt(s.high, 5),
+          num(s.mean),
+          num(s.sd),
+          num(s.low),
+          num(s.high),
         ]);
     }
   const axis = bySize ? "Dataset size (GB)" : "Target ops/s";
@@ -695,7 +704,8 @@ function seriesGraphs(el, m, phase) {
       "bytes_per_op",
     ]) {
       const plot = lineFigure(names[key], [curve(label[phase], key)], axis);
-      if (["duration_s", "coverage_pct"].includes(key)) main += plot;
+      // A fixed duration says nothing in a rate sweep.
+      if (key === "coverage_pct" || (key === "duration_s" && bySize)) main += plot;
       else extra += plot;
     }
     for (const [q, title] of Object.entries(levels)) {
@@ -768,7 +778,7 @@ function renderStudies(items) {
         " · " +
         esc(m.test.access_order || m.test.distribution) +
         " · " +
-        esc(m.started) +
+        esc(when(m.started)) +
         " · " +
         esc(study.id) +
         '</p><div class="studyPhases"></div></section>'
