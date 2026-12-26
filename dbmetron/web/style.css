@@ -1365,3 +1365,131 @@ textarea::placeholder {
     font-size: 14px;
   }
 }
+:root {
+  --violet: #8152b8;
+}
+:root[data-theme="dark"] {
+  --violet: #ce9bff;
+}
+#customPanel {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+#customPanel .ok {
+  color: var(--teal);
+}
+#customPanel .section-title {
+  align-items: baseline;
+}
+#workloadHint {
+  margin-top: 14px;
+}
+.runRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.runRow:has(.runCheck:checked) {
+  border-color: var(--teal);
+}
+.runRow details.run {
+  min-width: 0;
+  flex: 1;
+}
+.chooseRun {
+  cursor: pointer;
+  min-height: 24px;
+  align-items: center;
+}
+.compareControls,
+.runKey > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.runKey {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0;
+}
+.runKey > div {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.runKey span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.runBadge {
+  color: var(--run-color);
+  font-size: 13px;
+  font-weight: 750;
+  min-width: 30px;
+}
+.groupTitle {
+  font-size: 16px;
+  margin-top: 22px;
+}
+.barGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 305px), 1fr));
+  gap: 12px;
+}
+.barGroup {
+  padding: 14px 16px;
+  background: var(--bg);
+  border-radius: 10px;
+}
+.barGroup h3 {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.barLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+}
+.barTrack {
+  flex: 1;
+  height: 10px;
+  border-radius: 4px;
+  background: var(--line);
+  overflow: hidden;
+}
+.barTrack div {
+  height: 100%;
+  border-radius: 4px;
+}
+.barLine strong {
+  min-width: 78px;
+  text-align: right;
+  font-size: 13px;
+}
+.nodeGroup {
+  margin: 14px 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.nodeGroup > .barGrid {
+  margin-top: 9px;
+}
+#comparePanel {
+  scroll-margin-top: 12px;
+}
+@media (max-width: 650px) {
+  .runRow {
+    gap: 9px;
+  }
+  .runRow summary {
+    gap: 6px 10px;
+  }
+  .compareControls button {
+    flex-grow: 1;
+  }
+  .barLine strong {
+    font-size: 12px;
+    min-width: 62px;
+  }
+}

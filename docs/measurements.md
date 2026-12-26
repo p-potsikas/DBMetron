@@ -44,7 +44,7 @@ The controller uses a monotonic clock for `elapsed_s` in both CSVs. The YCSB fie
 | --- | --- |
 | `ops` | Current operations per second reported by YCSB |
 | `errors` | Sum of counts in categories ending in `-FAILED`, excluding duplicate `Intended-` categories |
-| `read_*_ms`, `update_*_ms` | Per-operation average and available p90, p99, p99.9, and p99.99 values in milliseconds. The last two use `p999` and `p9999` in column names. |
+| `read_*_ms`, `update_*_ms`, `insert_*_ms`, `scan_*_ms`, `readmodifywrite_*_ms` | Per-operation average and available p90, p99, p99.9, and p99.99 values in milliseconds. The last two use `p999` and `p9999` in column names. |
 | `boundary` | Set to 1 for the first report during a transition and the first report after a transition |
 | `phase` | Phase active when the controller received the report |
 
@@ -54,7 +54,7 @@ Each reporting window nominally covers five seconds. The summary includes bounda
 
 In `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum of the interval rates. Inspect the raw log for exceptions as well as the reported error count.
 
-**Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
+**Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates, inserts, scans and read-modify-write transactions. YCSB reports the read and update steps of a read-modify-write transaction alongside its combined latency. Count the transaction once when checking throughput. A scan is one operation regardless of the number of records it returns. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
 
 ## Standalone host recording and managed joins
 
@@ -116,7 +116,7 @@ On timeout, rank load and benchmark independently by median throughput from comp
 
 After verified cleanup, an automatic run continues with the selected pair. The parent experiment can complete successfully even with a timed-out calibration. Standalone calibration ends after recording the selection. Manual experiments use `test.load_threads` and `test.threads` directly and skip the sweep.
 
-`calibration.csv` records phase, thread count, repetition, table, Research key range (`insertstart`, `insertcount`), success, operations per second, p99 in milliseconds, operation count, elapsed seconds and failure reason. Throughput comes from YCSB's final overall report. Load latency uses INSERT p99. Benchmark latency uses the larger of the reported READ and UPDATE p99 values. The summary shows the worst trial p99 for each eligible count. These values are not a pooled percentile.
+`calibration.csv` records phase, thread count, repetition, table, Research key range (`insertstart`, `insertcount`), success, operations per second, p99 in milliseconds, operation count, elapsed seconds and failure reason. Throughput comes from YCSB's final overall report. Load latency uses INSERT p99. Benchmark latency uses the largest reported p99 among the active operations, including the component calls of a read-modify-write transaction. The summary shows the worst trial p99 for each eligible count. These values are not a pooled percentile.
 
 The highest median throughput among counts that completed all repetitions successfully wins each phase. Ties favor fewer threads. No latency threshold enters the ranking. Check for client saturation and confirm the selected counts in a full experiment with host monitoring and representative warmup. Keep pilot and experiment results separate.
 

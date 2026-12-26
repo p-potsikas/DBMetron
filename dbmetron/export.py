@@ -1,0 +1,453 @@
+"""Generate a local Excel workbook from the same saved summaries used by Results."""
+
+import csv
+import math
+import re
+from tempfile import SpooledTemporaryFile, TemporaryDirectory
+
+from xlsxwriter import Workbook
+
+from . import metrics
+from .settings import LabError, read_json
+from .workloads import ycsb
+from .workloads.mix import OPERATIONS, PRESETS
+
+MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+TRIALS = (
+    "phase",
+    "threads",
+    "repetition",
+    "table",
+    "insertstart",
+    "insertcount",
+    "ok",
+    "ops",
+    "p99_ms",
+    "operations",
+    "elapsed_s",
+    "reason",
+)
+TEXT_COLUMNS = {
+    "node",
+    "ip",
+    "engine",
+    "interface",
+    "phase",
+    "table",
+    "reason",
+    "ok",
+    "run_id",
+}
+MAX_ROWS = 1_048_576
+
+
+def selected(root, ids):
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or not all(isinstance(v, str) and re.fullmatch(r"[\w-]{1,255}", v) for v in ids)
+    ):
+        raise LabError("Select saved runs to export.")
+    for i, rid in enumerate(dict.fromkeys(ids), 1):
+        folder = root / rid
+        path = folder / "run.json"
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            raise LabError("A selected run is unavailable. Refresh Results.")
+        meta = read_json(path, {})
+        if not meta or meta.get("status") == "running":
+            raise LabError("Wait for the selected run to finish.")
+        yield f"R{i}", rid, folder, meta
+
+
+def numeric(value):
+    if not value:
+        return None
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except ValueError:
+        return value
+
+
+def samples(items, name, columns):
+    for ref, rid, folder, _ in items:
+        path = folder / name
+        if path.is_file() and not path.is_symlink():
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                for row in csv.DictReader(stream):
+                    yield [ref, rid] + [
+                        row.get(k) if k in TEXT_COLUMNS else numeric(row.get(k))
+                        for k in columns
+                    ]
+
+
+def summaries(items):
+    runs, phases, hosts = [], [], []
+    latency = [
+        f"{op}_p99_{stat}_ms" for op in OPERATIONS for stat in ("median", "worst")
+    ]
+    resources = [
+        f"{metric}_{stat}" for metric in metrics.METRICS for stat in ("mean", "peak")
+    ]
+    for ref, rid, _, m in items:
+        t = m.get("test", {})
+        result = m.get("result", {})
+        mix = t.get("mix") or PRESETS.get(t.get("workload"), {})
+        cal = m if m.get("kind") == "calibration" else m.get("calibration", {})
+        nodes = {
+            n["name"]: n.get("ip")
+            for n in [*m.get("nodes", []), m.get("peer") or {}]
+            if n.get("name")
+        }
+        runs.append(
+            [
+                ref,
+                rid,
+                m.get("started"),
+                m.get("database"),
+                m.get("kind", "experiment"),
+                m.get("status"),
+                m.get("elapsed_s"),
+                t.get("note"),
+                t.get("workload"),
+                t.get("distribution"),
+                *[mix.get(k) for k in OPERATIONS],
+                t.get("maxscanlength"),
+                t.get("gb"),
+                t.get("rf"),
+                t.get("cl"),
+                t.get("compression"),
+                t.get("thread_mode"),
+                t.get("load_threads"),
+                t.get("threads"),
+                t.get("target"),
+                t.get("cold_start"),
+                t.get("warmup"),
+                t.get("before"),
+                t.get("action"),
+                t.get("after"),
+                m.get("measurement", {}).get("latency"),
+                m.get("measurement", {}).get("host_monitoring"),
+                cal.get("options", {}).get("mode"),
+                cal.get("status"),
+                "; ".join(
+                    f"{n} · {e}" for n, e in result.get("monitor_warnings", {}).items()
+                ),
+                ", ".join(n.get("ip", "") for n in m.get("nodes", [])),
+            ]
+        )
+        for phase, v in result.get("phases", {}).items():
+            phases.append(
+                [
+                    ref,
+                    rid,
+                    phase,
+                    v.get("intervals"),
+                    v.get("ops_mean"),
+                    v.get("ops_min"),
+                    v.get("errors"),
+                    *[v.get(k) for k in latency],
+                ]
+            )
+        for phase, group in result.get("resources", {}).items():
+            for node, v in group.items():
+                hosts.append(
+                    [
+                        ref,
+                        rid,
+                        phase,
+                        node,
+                        nodes.get(node),
+                        v.get("interface"),
+                        v.get("samples"),
+                        v.get("seconds"),
+                        *[v.get(k) for k in resources],
+                        v.get("rx_bytes"),
+                        v.get("tx_bytes"),
+                    ]
+                )
+    yield (
+        "Runs",
+        [
+            "Started (UTC)",
+            "Database",
+            "Kind",
+            "Status",
+            "Elapsed (s)",
+            "Note",
+            "Workload",
+            "Distribution",
+            *[k + " (%)" for k in OPERATIONS],
+            "Max scan length",
+            "GB",
+            "RF",
+            "Consistency",
+            "Compression",
+            "Thread mode",
+            "Load threads",
+            "Benchmark threads",
+            "Target ops/s",
+            "Cold start",
+            "Warmup (s)",
+            "Baseline (s)",
+            "Topology",
+            "After (s)",
+            "Latency mode",
+            "Host monitoring",
+            "Calibration mode",
+            "Calibration status",
+            "Monitoring warnings",
+            "Starting node IPs",
+        ],
+        runs,
+    )
+    yield (
+        "Performance",
+        ["Phase", "Intervals", "Mean ops/s", "Min ops/s", "Errors", *latency],
+        phases,
+    )
+    yield (
+        "Nodes",
+        [
+            "Phase",
+            "Node",
+            "IP",
+            "Interface",
+            "Samples",
+            "Seconds",
+            *resources,
+            "rx_bytes",
+            "tx_bytes",
+        ],
+        hosts,
+    )
+
+
+def comparison(book, items, view, heading):
+    """Use the same phase and statistics as the browser. Always export all source rows."""
+    phase = view.get("phase") or (
+        "observe"
+        if all(m.get("kind") == "recording" for _, _, _, m in items)
+        else "before"
+    )
+    if phase not in ("before", "transition", "after", "observe", "warmup", "startup"):
+        raise LabError("Unknown comparison phase.")
+    peak = view.get("stat") == "peak"
+    node = view.get("node")
+    latency = "worst" if peak else "median"
+    stat = "peak" if peak else "mean"
+    performance = []
+    hosts = {}
+    for ref, _, _, m in items:
+        result = m.get("result", {})
+        p = result.get("phases", {}).get(phase, {})
+        performance.append(
+            [
+                ref,
+                p.get("ops_mean"),
+                *[p.get(f"{op}_p99_{latency}_ms") for op in OPERATIONS],
+            ]
+        )
+        names = {
+            n["name"]: n.get("ip") or n["name"]
+            for n in [*m.get("nodes", []), m.get("peer") or {}]
+            if n.get("name")
+        }
+        for name, v in result.get("resources", {}).get(phase, {}).items():
+            ip = names.get(name, name)
+            if not node or ip == node:
+                hosts.setdefault(ip, {})[ref] = [
+                    v.get(f"{k}_{stat}")
+                    for k in (
+                        "cpu_pct",
+                        "ram_pct",
+                        "ram_used_mib",
+                        "rx_mbps",
+                        "tx_mbps",
+                    )
+                ]
+    host_rows = [
+        [f"{ref} · {ip}", *data.get(ref, [None] * 5)]
+        for ip, data in hosts.items()
+        for ref, _, _, _ in items
+    ]
+    if not hosts and not any(r[1] is not None for r in performance):
+        return
+    sheet = book.add_worksheet("Comparison")
+    sheet.set_tab_color("#007461")
+    sheet.hide_gridlines(2)
+    sheet.set_column(0, 0, 26)
+    sheet.set_column(1, 6, 22)
+    sheet.freeze_panes(2, 1)
+    sheet.merge_range(
+        0,
+        0,
+        0,
+        6,
+        f"DBMetron   /   {phase}   /   {stat} host metrics   /   {latency} interval p99 (ms)",
+        heading,
+    )
+    sheet.set_row(0, 28)
+    colors = ["#007461", "#345DCA", "#AA620D", "#854BA8", "#BA3A4A"]
+    start = 1
+    charts = []
+    for headers, data, series in [
+        (
+            [
+                "Run",
+                "Mean ops/s",
+                "Read p99",
+                "Update p99",
+                "Insert p99",
+                "Scan p99",
+                "RMW p99",
+            ],
+            performance,
+            [("Throughput · ops/s", [1]), ("Interval p99 · ms", [2, 3, 4, 5, 6])],
+        ),
+        (
+            [
+                "Run · node",
+                "CPU (%)",
+                "RAM (%)",
+                "RAM (MiB)",
+                "RX (Mbit/s)",
+                "TX (Mbit/s)",
+            ],
+            host_rows,
+            [
+                ("CPU · %", [1]),
+                ("RAM · %", [2]),
+                ("RAM · MiB", [3]),
+                ("Network · Mbit/s", [4, 5]),
+            ],
+        ),
+    ]:
+        if not data or not any(v is not None for row in data for v in row[1:]):
+            continue
+        sheet.write_row(start, 0, headers, heading)
+        for i, row in enumerate(data, 1):
+            sheet.write_row(start + i, 0, row)
+        for title, cols in series:
+            available = [c for c in cols if any(r[c] is not None for r in data)]
+            if not available:
+                continue
+            chart = book.add_chart({"type": "column"})
+            for index, col in enumerate(available):
+                chart.add_series(
+                    {
+                        "name": headers[col],
+                        "categories": [
+                            "Comparison",
+                            start + 1,
+                            0,
+                            start + len(data),
+                            0,
+                        ],
+                        "values": [
+                            "Comparison",
+                            start + 1,
+                            col,
+                            start + len(data),
+                            col,
+                        ],
+                        "categories_data": [r[0] for r in data],
+                        "values_data": [r[col] for r in data],
+                        "fill": {"color": colors[index]},
+                        "border": {"none": True},
+                    }
+                )
+            chart.set_title({"name": title, "name_font": {"size": 12}})
+            chart.set_legend({"position": "bottom"})
+            chart.set_y_axis({"min": 0})
+            chart.set_size({"width": 506, "height": 300})
+            charts.append(chart)
+        start += len(data) + 2
+    for i, chart in enumerate(charts):
+        sheet.insert_chart(start + 16 * (i // 2), 0, chart, {"x_offset": 520 * (i % 2)})
+
+
+def write_sheets(book, items, view):
+    heading = book.add_format(
+        {
+            "bold": True,
+            "font_color": "white",
+            "bg_color": "#13344D",
+            "valign": "vcenter",
+        }
+    )
+    number = book.add_format({"num_format": "#,##0.0000"})
+    comparison(book, items, view, heading)
+    tabs = list(summaries(items))
+    for title, name, columns in (
+        ("YCSB intervals", "series.csv", ycsb.COLUMNS),
+        ("Host samples", "resources.csv", metrics.COLUMNS),
+        ("Calibration", "calibration.csv", TRIALS),
+    ):
+        keys = [k for k in columns if k != "run_id"]
+        tabs.append((title, keys, samples(items, name, keys)))
+    for title, keys, rows in tabs:
+        headers = ["Run", "Run ID", *keys]
+        index = 0
+
+        def start(part):
+            ws = book.add_worksheet(title if not part else f"{title} {part + 1}")
+            ws.freeze_panes(1, 1)
+            ws.set_tab_color(
+                "#007461" if title in ("Runs", "Performance", "Nodes") else "#3667A4"
+            )
+            ws.set_row(0, 28)
+            for col, key in enumerate(headers):
+                width = {
+                    "Run": 9,
+                    "Run ID": 52,
+                    "Note": 42,
+                    "Started (UTC)": 32,
+                    "Monitoring warnings": 45,
+                }.get(key, max(18, len(key) + 5))
+                ws.set_column(col, col, width)
+            ws.write_row(0, 0, headers, heading)
+            return ws
+
+        sheet = start(0)
+        for index, row in enumerate(rows, 1):
+            pos = (index - 1) % (MAX_ROWS - 1) + 1
+            if pos == 1 and index > 1:
+                sheet.autofilter(0, 0, MAX_ROWS - 1, len(headers) - 1)
+                sheet = start((index - 1) // (MAX_ROWS - 1))
+            for col, cell in enumerate(row):
+                if isinstance(cell, str):
+                    sheet.write_string(pos, col, cell)
+                elif cell is not None:
+                    sheet.write(
+                        pos,
+                        col,
+                        cell,
+                        number
+                        if isinstance(cell, float) and not cell.is_integer()
+                        else None,
+                    )
+        if index:
+            sheet.autofilter(0, 0, (index - 1) % (MAX_ROWS - 1) + 1, len(headers) - 1)
+
+
+def workbook(root, ids, view=None):
+    items = list(selected(root, ids))
+    output = SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
+    try:
+        with TemporaryDirectory() as temp:
+            with Workbook(
+                output,
+                {
+                    "constant_memory": True,
+                    "tmpdir": temp,
+                    "strings_to_formulas": False,
+                    "strings_to_urls": False,
+                },
+            ) as book:
+                write_sheets(book, items, view or {})
+        output.seek(0)
+        return output
+    except BaseException:
+        output.close()
+        raise

@@ -433,6 +433,102 @@ function setup() {
   dirty = false;
   controls();
 }
+const operations = {
+  read: "Read",
+  update: "Update",
+  insert: "Insert",
+  scan: "Scan",
+  readmodifywrite: "Read-modify-write",
+};
+const opKeys = Object.keys(operations);
+const opColors = ["var(--teal)", "var(--blue)", "var(--warn)", "var(--red)", "var(--violet)"];
+
+function customData() {
+  const mix = Object.fromEntries(opKeys.map((k) => [k, value($("mix_" + k))]));
+  return { mix, ...(Number(mix.scan) > 0 ? { maxscanlength: value($("maxscanlength")) } : {}) };
+}
+function workloadInfo(changed = false) {
+  const name = $("workload").value;
+  const custom = name === "custom";
+  if (changed)
+    $("distribution").value = custom
+      ? $("mixFields").dataset.distribution || "uniform"
+      : name === "D"
+        ? "latest"
+        : "zipfian";
+  $("customPanel").hidden = !custom;
+  const { mix } = customData();
+  const total = opKeys.reduce((n, k) => n + Math.round(Number(mix[k]) * 100), 0) / 100;
+  const valid = total === 100 && opKeys.every((k) => mix[k] !== "" && $("mix_" + k).checkValidity());
+  $("mixTotal").textContent = fmt(total, 2) + "% / 100%";
+  $("mixTotal").className = valid ? "ok" : "warn";
+  $("saveMix").disabled = !valid || (Number(mix.scan) > 0 && !$("maxscanlength").checkValidity());
+  $("maxscanlength").parentElement.hidden = Number(mix.scan) === 0;
+  let help = custom
+    ? "Set the five operation percentages to a total of 100%."
+    : name === "F"
+      ? "RMW reads a record and updates it in one logical operation."
+      : name === "D"
+        ? "Latest favors recently inserted records."
+        : name === "E"
+          ? "Short scans use a uniform length of 1–100 records."
+          : "";
+  if (["D", "E"].includes(name) || (custom && Number(mix.insert) > 0))
+    help += " Inserts can grow the dataset during the run. Allow extra disk space.";
+  if (!custom && $("distribution").value !== (name === "D" ? "latest" : "zipfian"))
+    help += " This key distribution overrides the YCSB preset.";
+  $("workloadHint").textContent = help;
+  $("workloadHint").hidden = !help;
+}
+function prepareMix() {
+  let saved;
+  try {
+    saved = JSON.parse(localStorage.getItem("dbmetron.customMix"));
+  } catch {}
+  const fields = $("mixFields");
+  fields.replaceChildren();
+  fields.dataset.distribution = saved?.distribution || "uniform";
+  for (const key of opKeys) {
+    const e = field("mixFields", "mix_" + key, {
+      label: operations[key] + " (%)",
+      type: "number",
+      min: 0,
+      max: 100,
+      default: saved?.mix?.[key] ?? 20,
+    });
+    e.step = 0.01;
+    e.required = true;
+  }
+  field("mixFields", "maxscanlength", {
+    label: "Maximum records per scan",
+    type: "number",
+    min: 1,
+    max: 10000,
+    default: saved?.maxscanlength ?? 100,
+  }).required = true;
+  $("saveMix").onclick = () => {
+    try {
+      fields.dataset.distribution = $("distribution").value;
+      localStorage.setItem(
+        "dbmetron.customMix",
+        JSON.stringify({ ...customData(), distribution: fields.dataset.distribution }),
+      );
+      $("mixNotice").textContent =
+        "Saved. Choose Custom again after reopening the dashboard to reuse this mix.";
+    } catch {
+      $("mixNotice").textContent = "Browser storage unavailable. You can still run the mix.";
+    }
+  };
+  workloadInfo();
+}
+function mixDescription(t) {
+  if (t.workload !== "custom" || !t.mix) return "YCSB " + t.workload;
+  return (
+    "Custom · " +
+    opKeys.map((k) => operations[k] + " " + t.mix[k] + "%").join(" / ") +
+    (t.maxscanlength ? " · scan limit " + t.maxscanlength : "")
+  );
+}
 function prepareForm() {
   const t = schema.test;
   $("threadFields")
@@ -470,6 +566,7 @@ function prepareForm() {
     }
     threadControls();
   }
+  prepareMix();
   targets();
 }
 function targets() {
@@ -505,6 +602,7 @@ function test() {
   return {
     profile: cfg.profile,
     thread_mode: $("threadMode").value,
+    ...($("workload").value === "custom" ? customData() : {}),
     ...Object.fromEntries([...Object.keys(schema.test), "node"].map((k) => [k, value($(k))])),
   };
 }
@@ -1626,7 +1724,7 @@ async function calibrate() {
     !confirm(
       [
         "Calibrate on " + job.state.active.join(", ") + "?",
-        "YCSB " + t.workload + " · " + t.distribution + " · RF " + t.rf + " · " + t.cl,
+        mixDescription(t) + " · " + t.distribution + " · RF " + t.rf + " · " + t.cl,
         calibrationSummary(params, t.gb),
         "Up to " + runs + " load trials and " + runs + " unlimited-rate benchmarks.",
         "This stresses the cluster and creates and drops one temporary keyspace. Use a dedicated test cluster. The experiment dataset is preserved.",
@@ -1643,6 +1741,9 @@ function applyCalibration() {
     throw Error("Finish calibration and save any node edits first.");
   if (
     (d.gb != null && Number(t.gb) !== d.gb) ||
+    (t.workload === "custom" &&
+      (opKeys.some((k) => Number(t.mix[k]) !== d.mix?.[k]) ||
+        Number(t.maxscanlength || 0) !== Number(d.maxscanlength || 0))) ||
     ["workload", "distribution", "rf", "cl", "compression"].some((k) => String(d[k]) !== String(t[k])) ||
     JSON.stringify(job.state.active) !== JSON.stringify(d.active) ||
     (mode === "ip" && d.profile !== cfg.profile)
@@ -1847,6 +1948,10 @@ function bindActions() {
   };
   $("experiment").oninput = (e) => {
     if (e.target.type === "password") return;
+    if (e.target.id === "workload" || e.target.id === "distribution" || e.target.closest("#mixFields")) {
+      workloadInfo(e.target.id === "workload");
+      $("mixNotice").textContent = "Save to reuse these settings in this browser.";
+    }
     if (engine === "cassandra") {
       if (e.target.id === "threadMode") threadControls();
       if (["threads", "load_threads"].includes(e.target.id)) e.target.dataset.edited = "1";
@@ -1877,6 +1982,7 @@ function bindActions() {
       throw Error("The node list changed. Refresh Infrastructure.");
     const runs = manual ? 0 : params.threads.length * 5;
     const warning = [
+      mixDescription(data) + " · " + data.distribution,
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
       manual
         ? "Manual mode · " +
@@ -1979,7 +2085,7 @@ function chart(rows) {
         path += (pen ? "L" : "M") + x(r.sec) + " " + y(r[key]) + " ";
         pen = true;
       }
-      const color = i ? "var(--blue)" : "var(--teal)";
+      const color = opColors[opKeys.indexOf(key.split("_")[0])] || opColors[0];
       s += '<path fill="none" stroke="' + color + '" stroke-width="2.4" d="' + path + '"/>';
       if (rows.length < 80)
         for (const r of rows)
@@ -2011,8 +2117,19 @@ function chart(rows) {
   }
   return (
     plot("Throughput · ops/s", ["ops"]) +
-    plot("p99 · ms", ["read_p99_ms", "update_p99_ms"]) +
-    '<p class="mut"><b style="color:var(--teal)">● Read</b> &nbsp; <b style="color:var(--blue)">● Update</b> &nbsp; Shading marks the topology change.</p>'
+    plot(
+      "p99 · ms",
+      opKeys.map((k) => k + "_p99_ms"),
+    ) +
+    '<p class="mut">' +
+    opKeys
+      .map((k, i) =>
+        rows.some((r) => r[k + "_p99_ms"] != null)
+          ? '<b style="color:' + opColors[i] + '">● ' + operations[k] + "</b> &nbsp; "
+          : "",
+      )
+      .join("") +
+    "Shading marks the topology change.</p>"
   );
 }
 const hostMetrics = [
@@ -2189,8 +2306,9 @@ function monitor() {
     .join(" · ");
   $("kpis").innerHTML = [
     ["Throughput · ops/s", r.ops],
-    ["Read p99 · ms", r.read_p99_ms],
-    ["Update p99 · ms", r.update_p99_ms],
+    ...opKeys
+      .filter((k) => r[k + "_p99_ms"] != null)
+      .map((k) => [operations[k] + " p99 · ms", r[k + "_p99_ms"]]),
     ["Interval errors", r.errors],
   ]
     .map(([k, v]) => "<div>" + k + "<strong>" + fmt(v) + "</strong></div>")
@@ -2247,6 +2365,9 @@ function historyItem(m) {
   const action =
     t.action === "add" ? "+ " + t.node : t.action === "remove" ? "− " + t.node : "Fixed topology";
   const phases = ["observe", "before", "transition", "after"];
+  const availableOps = opKeys.filter((k) =>
+    Object.values(ph).some((p) => p[k + "_p99_median_ms"] != null),
+  );
   const summary = phases
     .filter((k) => ph[k])
     .map((k) => {
@@ -2255,10 +2376,10 @@ function historyItem(m) {
         label[k],
         p.intervals,
         fmt(p.ops_mean),
-        fmt(p.read_p99_median_ms, 4),
-        fmt(p.read_p99_worst_ms),
-        fmt(p.update_p99_median_ms, 4),
-        fmt(p.update_p99_worst_ms),
+        ...availableOps.flatMap((k) => [
+          fmt(p[k + "_p99_median_ms"], 4),
+          fmt(p[k + "_p99_worst_ms"], 4),
+        ]),
         fmt(p.errors),
       ];
     });
@@ -2283,7 +2404,9 @@ function historyItem(m) {
   );
   const dt = m.started ? new Date(m.started).toLocaleString("en-US") : m.id;
   let html =
-    '<section><details class="run" data-run="' +
+    '<section class="runRow">' +
+    runSelector(m) +
+    '<details class="run" data-run="' +
     esc(m.id) +
     '"><summary><strong>' +
     esc(dt) +
@@ -2361,6 +2484,7 @@ function historyItem(m) {
     html += tuningReport({ ...t, options: m.options, ...r, complete: m.complete, status: m.status });
     html += "<p>Temporary keyspace · " + esc(m.cleanup) + "</p>";
   }
+  if (t.workload) html += "<p>" + esc(mixDescription(t) + " · " + t.distribution) + "</p>";
   if (t.note) html += "<p>" + esc(t.note) + "</p>";
   if (m.stopped_early) html += '<p class="mut">Recording stopped early by the operator.</p>';
   if (m.error) html += '<p class="error">' + esc(m.error) + "</p>";
@@ -2382,10 +2506,7 @@ function historyItem(m) {
           "Phase",
           "Intervals",
           "Mean ops/s",
-          "Read p99 median",
-          "Read p99 max",
-          "Update p99 median",
-          "Update p99 max",
+          ...availableOps.flatMap((k) => [operations[k] + " p99 median", operations[k] + " p99 max"]),
           "Errors",
         ],
         summary,
@@ -2424,6 +2545,7 @@ async function runs() {
       .filter((item) => item.engine === engine)
       .map(historyItem)
       .join("") || '<section class="empty">No results yet.</section>';
+  setupResults(items.filter((item) => item.engine === engine));
   document.querySelectorAll(".run").forEach((e) => {
     e.open = open.includes(e.dataset.run);
     if (e.querySelector('a[href$="/environment.json"]')) {
@@ -2473,8 +2595,8 @@ async function tick() {
         " · Benchmark " +
         saved.threads +
         (saved.selection?.benchmark?.source === "configured" ? " threads (fallback)" : " threads") +
-        " · YCSB " +
-        saved.workload +
+        " · " +
+        mixDescription(saved) +
         " · " +
         saved.distribution +
         (saved.calibration?.mode ? " · " + modeTitle(saved.calibration.mode) : "")

@@ -1,6 +1,6 @@
 # Adding a database adapter
 
-DBMetron uses one experiment runner for database engines that support YCSB read and update workloads A, B, and C. Apache Cassandra is the only engine included in this release. To integrate another engine, start with a compatible YCSB binding. The binding must support loading data, reporting successful inserts, and measuring reads and updates.
+DBMetron uses one experiment runner for database engines that support YCSB CoreWorkload presets A–F and custom mixes. Apache Cassandra is the only engine included in this release. To integrate another engine, start with a compatible YCSB binding. The binding must support loading data, reporting successful inserts, and measuring reads and updates.
 
 ## Component map
 
@@ -48,7 +48,7 @@ For IP mode, define `hint` and an `identity_fields` mapping from verified node a
 | `prepare(nodes, test)` | Check load prerequisites and create the schema expected by the binding. |
 | `properties(nodes, test)` | Return connection properties and engine-specific binding options. |
 
-The shared runner owns record count, field sizes, read and update ratios, key distribution, thread counts, target throughput, reporting intervals, and metric definitions. It rejects conflicting properties. A load succeeds only when the process exits successfully, the successful insert count matches the requested number of records, and no insert failures are reported.
+The shared runner owns record count, field sizes, operation percentages, key distribution, thread counts, target throughput, reporting intervals, and metric definitions. It rejects conflicting properties. A load succeeds only when the process exits successfully, the successful insert count matches the requested number of records, and no insert failures are reported.
 
 ### Optional behavior
 
@@ -94,7 +94,19 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/plan` | Submit the profile and experiment settings. Review the Cassandra response’s `reset.nodes` and `reset.keyspaces` with the operator. |
 | `POST /api/test` | For Cassandra, send the same profile, experiment settings, `confirm_load: true` and the approved plan’s exact `reset` object as `confirm_reset`. For `thread_mode: "automatic"` (default), include `confirm_calibration: true`. The optional `calibration` object uses five repeats. For `thread_mode: "manual"`, supply both `load_threads` and `threads` (benchmark) as integers from 1 to 4,096. The same fields serve as per-phase fallbacks on automatic timeout. For `cold_start: true`, also send the approved node IP list as `confirm_restart` and optional transient `sudo_passwords` keyed by IP. |
 | `POST /api/calibrate` | Send fixed-topology experiment settings, `confirm_calibration: true` and a `calibration` object such as `{"mode":"standard","threads":[2,4,8],"seconds":30,"repeats":5,"timeout_minutes":60,"saturation_pct":3}`. Read trial rows and scores in the job's `calibration` field. |
+| `POST /api/runs/export` | Send a nonempty `ids` array of finished run IDs. Optional `phase`, `node` (IP) and `stat` (`typical` or `peak`) select comparison charts. Returns an XLSX workbook with all saved phases and hosts. |
 | `GET /api/job` | Read `calibration_remaining_s` during the sweep, `progress`, the bounded YCSB `output` tail, `thread_settings`, phase, samples and run ID. |
+
+The workload field accepts `A` through `F` or `custom`. Use the same settings for planning, standalone calibration and experiments. Custom percentages must sum to 100. The following example includes all five operation types.
+
+```json
+{
+  "workload": "custom",
+  "distribution": "latest",
+  "mix": {"read": 35, "update": 20, "insert": 10, "scan": 10, "readmodifywrite": 25},
+  "maxscanlength": 12
+}
+```
 
 For experiments, calibrations and host recordings, `GET /api/job` includes a `timing` object with controller-side `elapsed_s`, estimated `remaining_s` and an explanatory `note`. Treat a null estimate as unknown. Only successful completion reports zero. The job clock is independent of the progress bar and calibration deadline.
 

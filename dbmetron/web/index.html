@@ -7,6 +7,7 @@
     <link rel="icon" href="/assets/mark.svg" type="image/svg+xml" />
     <script src="/assets/theme.js"></script>
     <link rel="stylesheet" href="/assets/style.css" />
+    <script defer src="/assets/results.js"></script>
     <script defer src="/assets/app.js"></script>
   </head>
   <body>
@@ -278,6 +279,18 @@
         <section>
           <h2>YCSB workload</h2>
           <div class="grid" id="common"></div>
+          <div id="customPanel" hidden>
+            <div class="section-title">
+              <h3>Custom workload</h3>
+              <strong id="mixTotal" role="status"></strong>
+            </div>
+            <div class="grid three" id="mixFields"></div>
+            <div class="actions">
+              <button type="button" id="saveMix">Save custom mix</button
+              ><span class="mut" id="mixNotice" role="status">Saved in this browser.</span>
+            </div>
+          </div>
+          <p class="mut" id="workloadHint"></p>
         </section>
         <section id="threadPanel">
           <h2>Experiment threads</h2>
@@ -492,10 +505,38 @@
         <div class="heading">
           <div>
             <h1>Results</h1>
-            <p>Expand a run to compare phases, review node metrics, and download files.</p>
+            <p>
+              Select two or more experiments to compare them, or one or more runs to export to Excel.
+            </p>
           </div>
           <button id="refresh">Refresh</button>
         </div>
+        <section id="comparePanel">
+          <div class="section-title">
+            <strong id="selectionCount" role="status">No runs selected</strong>
+            <div class="compareControls">
+              <button id="clearRuns" disabled>Clear selection</button>
+              <button id="exportRuns" disabled>Export Excel</button>
+              <button id="compareRuns" class="primary" disabled>Compare</button>
+            </div>
+          </div>
+          <p class="mut">
+            Excel includes all saved phases and nodes. Filters apply to the comparison charts only.
+          </p>
+          <div id="comparison" hidden>
+            <div class="grid three">
+              <label>Measurement phase<select id="comparePhase"></select></label>
+              <label>Node IP<select id="compareNode"></select></label>
+              <label
+                >Summary<select id="compareStat">
+                  <option value="typical">Mean resources · median p99</option>
+                  <option value="peak">Peak resources · worst p99</option>
+                </select></label
+              >
+            </div>
+            <div id="comparisonBody"></div>
+          </div>
+        </section>
         <div id="runs"></div>
       </article>
       <footer>DBMetron <span>Unified Database Benchmarking and Resource Profiling</span></footer>

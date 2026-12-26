@@ -112,14 +112,25 @@ def result(output, code, load, options):
         elapsed = float(overall["RunTime(ms)"]) / 1000
         count = 0
         latencies = []
-        for op in ("INSERT",) if load else ("READ", "UPDATE"):
+        for op in (
+            ("INSERT",)
+            if load
+            else ("READ", "UPDATE", "INSERT", "SCAN", "READ-MODIFY-WRITE")
+        ):
             if op not in stats:
                 continue
             group = stats[op]
             n = int(group["Operations"])
-            if n != int(group.get("Return=OK", "0")):
-                raise ValueError()
-            count += n
+            if op == "READ-MODIFY-WRITE":
+                # CoreWorkload reports two component calls and one composite latency
+                # for each transaction. Only the component calls have return codes.
+                if any(int(stats[k]["Operations"]) < n for k in ("READ", "UPDATE")):
+                    raise ValueError()
+                count -= n
+            else:
+                if n != int(group.get("Return=OK", "0")):
+                    raise ValueError()
+                count += n
             if n:
                 latencies.append(float(group["99thPercentileLatency(us)"]) / 1000)
         if (
@@ -293,6 +304,8 @@ def run(store, t, opts, parent=None):
             gb=t.get("gb"),
             workload=t["workload"],
             distribution=t["distribution"],
+            mix=t.get("mix"),
+            maxscanlength=t.get("maxscanlength"),
             rf=t["rf"],
             cl=t["cl"],
             compression=t["compression"],

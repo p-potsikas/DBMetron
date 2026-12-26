@@ -6,7 +6,16 @@ import time
 
 from flask import Flask, abort, g, jsonify, request, send_file
 
-from . import __version__, access, calibration, cluster, cold, experiment, recording
+from . import (
+    __version__,
+    access,
+    calibration,
+    cluster,
+    cold,
+    experiment,
+    export,
+    recording,
+)
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS, fresh
 from .connections import IPStore
 from .job import JOB
@@ -65,7 +74,12 @@ def create_app(root=DATA):
             ):
                 abort(403)
 
-            if request.path not in ("/api/cancel", "/api/check", "/api/plan"):
+            if request.path not in (
+                "/api/cancel",
+                "/api/check",
+                "/api/plan",
+                "/api/runs/export",
+            ):
                 if not mutation_lock.acquire(False):
                     raise LabError(
                         "Another setup or controller operation is in progress."
@@ -396,6 +410,18 @@ def create_app(root=DATA):
             meta["files"] = [k for k in FILES if (path.parent / k).is_file()]
             items.append(meta)
         return jsonify(items)
+
+    @app.post("/api/runs/export")
+    def excel():
+        data = body()
+        output = export.workbook(runs, data.get("ids"), data)
+        return send_file(
+            output,
+            mimetype=export.MIME,
+            as_attachment=True,
+            download_name="DBMetron-results.xlsx",
+            conditional=False,
+        )
 
     @app.get("/api/runs/<rid>/<name>")
     def download(rid, name):

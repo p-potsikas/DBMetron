@@ -7,6 +7,8 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+from .workloads.mix import configure
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(
     os.getenv("DBMETRON_DATA") or os.getenv("LAB_DATA") or ROOT / "labdata"
@@ -116,10 +118,16 @@ WORKLOAD = {
             "A": "A · 50% reads / 50% updates",
             "B": "B · 95% reads / 5% updates",
             "C": "C · 100% reads",
+            "D": "D · 95% reads / 5% inserts",
+            "E": "E · 95% scans / 5% inserts",
+            "F": "F · 50% reads / 50% RMW",
+            "custom": "Custom · set percentages",
         },
     ),
     "distribution": choice(
-        "Key distribution", "uniform", {"uniform": "Uniform", "zipfian": "Zipfian"}
+        "Key distribution",
+        "zipfian",
+        {"uniform": "Uniform", "zipfian": "Zipfian", "latest": "Latest"},
     ),
     "threads": number("Benchmark threads", 64, 1, 4096),
     "load_threads": number("Load threads", 128, 1, 4096),
@@ -221,6 +229,7 @@ class Store:
 
     def test(self, data):
         t = fields(self.test_fields, data)
+        configure(t, data)
         st = self.state()
         active = st["active"]
         if not active or st["stopped"]:

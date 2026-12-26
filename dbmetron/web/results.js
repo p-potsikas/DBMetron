@@ -1,0 +1,264 @@
+"use strict";
+
+let selectedRuns = [];
+const selectedIds = new Set();
+const chartPalette = ["var(--teal)", "var(--blue)", "var(--warn)", "var(--violet)", "var(--red)"];
+
+function runSelector(m) {
+  if (m.status === "running") return "";
+  return (
+    '<label class="chooseRun"><input type="checkbox" class="runCheck" value="' +
+    esc(m.id) +
+    '" aria-label="Select ' +
+    esc(m.id) +
+    '" ' +
+    (selectedIds.has(m.id) ? "checked" : "") +
+    "></label>"
+  );
+}
+
+function canCompare(m) {
+  const r = m.result || {};
+  return Object.keys(r.phases || {}).length > 0 || Object.keys(r.resources || {}).length > 0;
+}
+
+function setupResults(items) {
+  const candidates = items.filter((m) => m.status !== "running");
+  const present = new Set(candidates.map((m) => m.id));
+  for (const id of selectedIds) if (!present.has(id)) selectedIds.delete(id);
+  function update() {
+    selectedRuns = candidates.filter((m) => selectedIds.has(m.id));
+    const n = selectedRuns.length,
+      eligible = selectedRuns.every(canCompare);
+    $("selectionCount").textContent = n
+      ? n + " selected" + (eligible ? "" : " · Runs without phase data can only be exported.")
+      : "No runs selected";
+    $("clearRuns").disabled = !n;
+    $("exportRuns").disabled = !n;
+    $("compareRuns").disabled = n < 2 || !eligible;
+    if ($("compareRuns").disabled) $("comparison").hidden = true;
+    if (!$("comparison").hidden) fillFilters();
+  }
+  $("runs").onchange = (e) => {
+    if (!e.target.matches(".runCheck")) return;
+    if (e.target.checked) selectedIds.add(e.target.value);
+    else selectedIds.delete(e.target.value);
+    update();
+  };
+  $("clearRuns").onclick = () => {
+    selectedIds.clear();
+    document.querySelectorAll(".runCheck").forEach((box) => (box.checked = false));
+    update();
+  };
+  $("compareRuns").onclick = () => {
+    $("comparison").hidden = false;
+    fillFilters();
+    $("comparePanel").scrollIntoView({ block: "start" });
+  };
+  for (const key of ["comparePhase", "compareNode", "compareStat"]) $(key).onchange = drawComparison;
+  $("exportRuns").onclick = exportResults;
+  update();
+}
+
+async function exportResults() {
+  const button = $("exportRuns");
+  button.disabled = true;
+  button.textContent = "Preparing workbook…";
+  try {
+    const res = await fetch("/api/runs/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ids: selectedRuns.map((m) => m.id),
+        ...($("comparison").hidden
+          ? {}
+          : {
+              phase: $("comparePhase").value,
+              node: $("compareNode").value,
+              stat: $("compareStat").value,
+            }),
+      }),
+    });
+    if (!res.ok)
+      throw Error((await res.json().catch(() => ({}))).error || "Could not export these runs.");
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "DBMetron-results.xlsx";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) {
+    message(e.message);
+  } finally {
+    button.disabled = !selectedRuns.length;
+    button.textContent = "Export Excel";
+  }
+}
+
+// Match hosts by IP, even when managed node names or list positions differ.
+function nodeMap(m) {
+  const nodes = new Map();
+  for (const n of [...(m.nodes || []), m.peer]) {
+    if (n?.name) nodes.set(n.ip || n.name, n.name);
+  }
+  for (const group of Object.values(m.result?.resources || {})) {
+    for (const name of Object.keys(group)) {
+      if (![...nodes.values()].includes(name)) nodes.set(name, name);
+    }
+  }
+  return nodes;
+}
+function fillFilters() {
+  const phase = $("comparePhase"),
+    node = $("compareNode");
+  const oldPhase = phase.value,
+    oldNode = node.value;
+  const phases = ["before", "transition", "after", "observe", "warmup", "startup"].filter((k) =>
+    selectedRuns.some((m) => m.result?.phases?.[k] || m.result?.resources?.[k]),
+  );
+  phase.innerHTML = phases.map((k) => option(k, label[k])).join("");
+  if (phases.includes(oldPhase)) phase.value = oldPhase;
+  const hosts = new Set(selectedRuns.flatMap((m) => [...nodeMap(m).keys()]));
+  node.innerHTML = option("", "All nodes") + [...hosts].map((k) => option(k)).join("");
+  if (hosts.has(oldNode)) node.value = oldNode;
+  drawComparison();
+}
+function runBadge(i) {
+  return (
+    '<b class="runBadge" style="--run-color:' +
+    chartPalette[i % chartPalette.length] +
+    '">R' +
+    (i + 1) +
+    "</b>"
+  );
+}
+function bars(title, values, ceiling = 0) {
+  const max = Math.max(ceiling, ...values.filter(Number.isFinite), 0);
+  return (
+    '<div class="barGroup"><h3>' +
+    esc(title) +
+    "</h3>" +
+    values
+      .map((v, i) => {
+        const has = Number.isFinite(v);
+        const color = chartPalette[i % chartPalette.length];
+        const width = has && max > 0 ? Math.min(100, (v / max) * 100) : 0;
+        return (
+          '<div class="barLine">' +
+          runBadge(i) +
+          '<div class="barTrack"><div style="background:' +
+          color +
+          ";width:" +
+          width +
+          '%"></div></div><strong>' +
+          (has ? fmt(v, 4) : "—") +
+          "</strong></div>"
+        );
+      })
+      .join("") +
+    "</div>"
+  );
+}
+function drawComparison() {
+  const phase = $("comparePhase").value,
+    peak = $("compareStat").value === "peak";
+  const perf = selectedRuns.map((m) => m.result?.phases?.[phase]);
+  let html =
+    '<div class="runKey">' +
+    selectedRuns
+      .map((m, i) => {
+        const t = m.test || {};
+        const details = [
+          t.workload ? mixDescription(t) + " · " + t.distribution : m.kind,
+          t.gb ? t.gb + " GB" : "",
+          t.threads ? t.threads + " threads" : "",
+          m.measurement?.latency,
+          t.workload ? (Number(t.target) ? t.target + " target ops/s" : "Uncapped") : "",
+          t.note,
+          m.complete ? "" : "Incomplete",
+          m.measurement?.host_monitoring === false ? "No SSH metrics" : "",
+          Object.keys(m.result?.monitor_warnings || {}).length ? "Partial metrics" : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return (
+          "<div>" +
+          runBadge(i) +
+          "<span><strong>" +
+          esc(m.started ? new Date(m.started).toLocaleString("en-GB") : m.id) +
+          "</strong> · " +
+          esc(details) +
+          "</span></div>"
+        );
+      })
+      .join("") +
+    "</div>";
+  if (new Set(selectedRuns.map((m) => m.measurement?.latency).filter(Boolean)).size > 1)
+    html += '<p class="warn">These runs mix intended and observed latency. Compare p99 with care.</p>';
+  if (perf.some(Boolean)) {
+    html +=
+      '<h3 class="groupTitle">YCSB · entire workload</h3><div class="barGrid">' +
+      bars(
+        "Mean throughput · ops/s",
+        perf.map((p) => p?.ops_mean),
+      );
+    for (const op of opKeys) {
+      const key = op + "_p99_" + (peak ? "worst" : "median") + "_ms";
+      const values = perf.map((p) => p?.[key]);
+      if (values.some(Number.isFinite))
+        html += bars(
+          operations[op] + " p99 · " + (peak ? "worst" : "median") + " interval · ms",
+          values,
+        );
+    }
+    html += "</div>";
+    if (perf.some((p) => p?.errors))
+      html += '<p class="warn">At least one run reported errors. Review its phase summary.</p>';
+  }
+  const maps = selectedRuns.map(nodeMap);
+  const hosts = $("compareNode").value
+    ? [$("compareNode").value]
+    : [...new Set(maps.flatMap((m) => [...m.keys()]))];
+  const groups = hosts.map((ip) => ({
+    ip,
+    samples: selectedRuns.map((m, i) => m.result?.resources?.[phase]?.[maps[i].get(ip)]),
+  }));
+  const columns = hostMetrics.slice(0, 5);
+  const suffix = peak ? "_peak" : "_mean";
+  html +=
+    '<h3 class="groupTitle">Resources by node · ' + (peak ? "peak" : "time-weighted mean") + "</h3>";
+  if (!groups.some((g) => g.samples.some(Boolean)))
+    html +=
+      "<p>No host samples for this selection. Enable SSH monitoring before running an experiment to collect node metrics.</p>";
+  else {
+    const scales = columns.map(([key]) =>
+      key.endsWith("_pct")
+        ? 100
+        : Math.max(0, ...groups.flatMap((g) => g.samples.map((s) => s?.[key + suffix] ?? 0))),
+    );
+    for (const { ip, samples } of groups) {
+      const names = [...new Set(maps.map((m) => m.get(ip)).filter((n) => n && n !== ip))];
+      html += '<div class="nodeGroup"><strong>' + esc([ip, ...names].join(" · ")) + "</strong>";
+      if (samples.some(Boolean)) {
+        html +=
+          '<div class="barGrid">' +
+          columns
+            .map(([key, title], idx) =>
+              bars(
+                title,
+                samples.map((s) => s?.[key + suffix]),
+                scales[idx],
+              ),
+            )
+            .join("") +
+          "</div>";
+      } else html += "<p>No samples for this phase.</p>";
+      html += "</div>";
+    }
+  }
+  $("comparisonBody").innerHTML =
+    html +
+    '<p class="mut">A dash means no measurement. Each chart starts at zero. Host percentages use a 0–100 scale. RX and TX include all traffic on the monitored interface.</p>';
+}

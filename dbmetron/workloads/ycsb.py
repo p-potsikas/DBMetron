@@ -13,6 +13,7 @@ from contextlib import contextmanager
 
 from ..job import JOB
 from ..settings import INTERVAL, YCSB, LabError
+from .mix import OPERATIONS, PRESETS
 
 STATUS = re.compile(r"^\S+ \S+ (\d+) sec: (\d+) operations; ([\d.,]+) current ops/sec")
 HIST = re.compile(r"\[([\w-]+): Count=(\d+), ([^\]]+)\]")
@@ -26,7 +27,7 @@ COLUMNS = [
     "boundary",
     "ops",
     "errors",
-] + [f"{kind}_{q}_ms" for kind in ("read", "update") for q in QUANTILES.values()]
+] + [f"{kind}_{q}_ms" for kind in OPERATIONS for q in QUANTILES.values()]
 
 
 def parse_status(line, intended):
@@ -39,8 +40,12 @@ def parse_status(line, intended):
             row["errors"] += int(count)
         if name.startswith("Intended-") != intended or int(count) == 0:
             continue
-        kind = name.removeprefix("Intended-").lower()
-        if kind not in ("read", "update"):
+        kind = (
+            name.removeprefix("Intended-")
+            .lower()
+            .replace("read-modify-write", "readmodifywrite")
+        )
+        if kind not in OPERATIONS:
             continue
         for field in values.split(", "):
             key, _, value = field.partition("=")
@@ -62,7 +67,7 @@ def summarize(rows):
             ops_min=min(r["ops"] for r in group),
             errors=sum(r["errors"] for r in group),
         )
-        for kind in ("read", "update"):
+        for kind in OPERATIONS:
             v = [r[f"{kind}_p99_ms"] for r in group if f"{kind}_p99_ms" in r]
             if v:
                 summary[f"{kind}_p99_median_ms"] = round(statistics.median(v), 4)
@@ -74,6 +79,8 @@ def summarize(rows):
 def props(db, nodes, t, load=False):
     shared = {
         "recordcount": t["gb"] * 1_000_000,
+        # CoreWorkload initializes the key generator even for the load command.
+        "operationcount": 0 if load else 2_000_000_000,
         "fieldcount": 10,
         "fieldlength": 100,
         "status.interval": INTERVAL,
@@ -83,14 +90,14 @@ def props(db, nodes, t, load=False):
         "requestdistribution": t["distribution"],
     }
     if not load:
-        ratio = {"A": 0.5, "B": 0.95, "C": 1.0}[t["workload"]]
-        shared.update(
-            operationcount=2_000_000_000,
-            readproportion=ratio,
-            updateproportion=round(1 - ratio, 2),
-            scanproportion=0,
-            insertproportion=0,
-        )
+        mix = t.get("mix") or PRESETS[t["workload"]]
+        for op in OPERATIONS:
+            shared[op + "proportion"] = round(mix[op] / 100, 4)
+        if mix["scan"]:
+            shared.update(
+                maxscanlength=t.get("maxscanlength", 100),
+                scanlengthdistribution="uniform",
+            )
     extra = db.properties(nodes, t)
     if set(shared) & set(extra):
         raise LabError("The binding overrides a shared YCSB setting.")
@@ -129,8 +136,8 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
         "-load" if load else "-t",
         "-db",
         db.binding,
-        "-P",
-        str(home(db) / "workloads" / "workloadb"),
+        "-p",
+        "workload=site.ycsb.workloads.CoreWorkload",
         "-threads",
         str(threads),
         "-s",

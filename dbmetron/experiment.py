@@ -175,6 +175,8 @@ def save_threads(store, t, opts, chosen):
         run_id=JOB.run_id,
         workload=t["workload"],
         distribution=t["distribution"],
+        mix=t.get("mix"),
+        maxscanlength=t.get("maxscanlength"),
         saved=utc(),
     )
     write_json(store.home / "thread-settings.json", settings)

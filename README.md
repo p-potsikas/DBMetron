@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.12.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.13.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.12.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.12.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.13.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.13.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.12.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.13.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.12.0_all.deb
+sudo apt install ./dbmetron-installer_0.13.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.12.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.13.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.12.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.13.0.
 
 ```bash
 bash install.sh
@@ -68,7 +68,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.11.0
+### Upgrade from v0.3.0 through v0.12.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -137,7 +137,7 @@ The modes keep separate configurations and share one run history. The [Docker la
 | Component | What you need |
 | --- | --- |
 | Controller | macOS or Ubuntu, Bash, curl, tar, trusted CA certificates, internet access to GitHub and PyPI for downloads, and a writable home directory |
-| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, Paramiko, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
+| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, Paramiko, PyYAML, XlsxWriter, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
 | Existing cluster | Cassandra 5.0.x, a single datacenter for the benchmark's `SimpleStrategy` keyspace, and permission to inspect schema, create and drop benchmark keyspaces and tables, insert, read, and update rows |
 | Host monitoring | Linux, Python 3, `iproute2`, and SSH access by key or password from the controller to each node |
 | Operator | A modern browser and, for remote access, an SSH client |
@@ -309,18 +309,29 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 
 1. Check the target nodes, storage estimate and start conditions. Leave **Cold start** off for a standard run.
 2. Select **Run experiment**. Review the exact host and keyspace list before confirming. The controller resets previous benchmark data, calibrates the threads in Automatic mode and loads a fresh dataset.
-3. In [03 · Monitor](http://127.0.0.1:8080/#monitor), follow the phase log, throughput, read and update p99, errors, and available host samples.
+3. In [03 · Monitor](http://127.0.0.1:8080/#monitor), follow the phase log, throughput, per-operation p99, errors, and available host samples.
 4. In [04 · Results](http://127.0.0.1:8080/#results), expand the run. Check the error count and monitoring warnings before downloading the files.
 
 ### Workloads and fresh datasets
 
-| YCSB workload | Reads | Updates | Useful for |
-| --- | ---: | ---: | --- |
-| A | 50% | 50% | A balanced read and update workload |
-| B | 95% | 5% | Read-heavy traffic with occasional updates |
-| C | 100% | 0% | Read-only traffic after loading |
+Open **Experiment → YCSB workload** to choose a YCSB CoreWorkload preset or a custom mix.
 
-Choose uniform or Zipfian key selection. Cassandra settings include replication factor, consistency (`ONE`, `QUORUM`, or `ALL`), and optional LZ4 compression. Each record contains ten 100-byte fields. Keys, metadata, replication, compaction, and compression affect actual disk usage.
+| Preset | Operation mix | Default key distribution |
+| --- | --- | --- |
+| A | 50% reads, 50% updates | Zipfian |
+| B | 95% reads, 5% updates | Zipfian |
+| C | 100% reads | Zipfian |
+| D | 95% reads, 5% inserts | Latest |
+| E | 95% short scans, 5% inserts | Zipfian |
+| F | 50% reads, 50% read-modify-write transactions | Zipfian |
+
+Selecting a preset resets **Key distribution** to the value shown above. Choose **Uniform** explicitly to reproduce older uniform runs. The dashboard also supports Zipfian and Latest. Workload E draws scan lengths uniformly from 1 to 100 records.
+
+**Custom** accepts read, update, insert, scan and read-modify-write percentages with up to two decimal places. They must total 100%. For example, enter 35, 20, 10, 10 and 25 respectively. With scans enabled, set the upper bound between 1 and 10,000 records. **Save custom mix** remembers one mix and distribution in the current browser. Each run stores its actual mix independently in `run.json`. Both calibration and measurement use that mix.
+
+Allow extra disk space for inserts. The initial dataset size excludes records added during warmup or measurement. Repeated calibration trials on a shared table may overwrite keys from earlier trials. Use the same mix, distribution and timing for comparable results.
+
+Cassandra settings include replication factor, consistency (`ONE`, `QUORUM`, or `ALL`), and optional LZ4 compression. Each record contains ten 100-byte fields. Keys, metadata, replication, compaction, and compression affect actual disk usage.
 
 Every **Run experiment** starts with a clean benchmark dataset. The controller verifies cluster identity and requires confirmation before removing data. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset. Check the recorded keyspace in `run.json`.
 
@@ -391,6 +402,23 @@ A CQL-only run records the database identities with `ssh_disabled` and makes no 
 
 ## Results
 
+### Compare experiments
+
+1. Tick two or more runs with phase data in **Results** and click **Compare**. The labels R1, R2 and so on follow the visible history order.
+2. Select a measurement phase. The default is **Baseline** when available. Choose **All nodes** or a specific IP. DBMetron matches hosts by IP, including when a node has been renamed.
+3. Compare mean throughput and each operation's median or worst interval p99. YCSB measures the entire workload at the controller. Filtering by host affects the CPU, RAM and network charts only.
+4. Switch between time-weighted means and peaks. RAM is shown in percent and MiB. Network RX and TX are in Mbit/s. A dash indicates missing data, including nodes absent from that phase. Host measurements require SSH monitoring during the run.
+
+Review the latency mode, workload mix, target, topology and monitoring warnings before interpreting the differences. No new experiment is required to compare existing results.
+
+### Export to Excel
+
+Select one or more finished runs and click **Export Excel**. The controller builds `DBMetron-results.xlsx` locally. The installer adds XlsxWriter on the controller. No additional software is required on the database nodes.
+
+When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
+
+### Saved files
+
 The controller saves each run under `labdata/runs/<run_id>/` by default. The dashboard also provides individual downloads.
 
 | File | Contents |
@@ -439,7 +467,7 @@ PY
 - **Timing.** YCSB reports every five seconds. The collector samples at approximately the same interval and at phase changes. Both CSVs use `elapsed_s` relative to the controller's measurement start. Align samples by time and phase, since the files can have different row counts.
 - **Phases.** In standard runs, startup and optional warmup precede `before`, the main measurement for a fixed cluster. Managed changes add `transition` and optionally `after`. The workload summary excludes startup and warmup. Cold starts go directly to the baseline. A reporting window belongs to the phase active when it arrives. Inspect `boundary=1` for windows that may span a topology change.
 - **Latency.** A positive target uses the scheduled start of each operation (`intended`). A target of zero runs without a rate cap and uses the actual start (`observed`). Compare runs with the same latency definition.
-- **Percentiles.** `series.csv` records available read and update latency statistics in milliseconds, including p90, p99, p99.9, and p99.99. The phase summary reports the median and maximum of interval p99 values. **Neither value is a whole-run p99.** A missing percentile means no value was available for that operation and interval.
+- **Percentiles.** `series.csv` records available latency statistics for each operation in milliseconds, including p90, p99, p99.9, and p99.99. The phase summary reports the median and maximum of interval p99 values. **Neither value is a whole-run p99.** A missing percentile means no value was available for that operation and interval.
 - **Host scope.** CPU and RAM cover the entire host. RX and TX include all traffic on the interface associated with the configured IP. Network rates are in Mbit/s and RAM is in MiB. Resource means are weighted by sample duration.
 - **Run quality.** Check `complete`, `result.phases.before.errors`, and `result.monitor_warnings` together. An experiment can finish with operation errors or gaps in resource sampling.
 
