@@ -160,9 +160,33 @@ def saved_threads(store):
     return data if data and data.get("scope") == scope(store) else None
 
 
-def autotune(store, t, nodes, meta, out):
+def save_threads(store, t, opts, chosen):
+    JOB.checkpoint()
+    selection = JOB.calibration["selection"]
+    if not any(item["source"] == "measured" for item in selection.values()):
+        JOB.say("No measured count to save. Previous recommendations are unchanged.")
+        return
+    settings = dict(
+        **chosen,
+        scope=scope(store),
+        calibration=opts,
+        selection=selection,
+        run_id=JOB.run_id,
+        workload=t["workload"],
+        distribution=t["distribution"],
+        saved=utc(),
+    )
+    write_json(store.home / "thread-settings.json", settings)
+
+
+def calibrate_only(store, t, opts):
     from . import calibration
 
+    chosen = calibration.run(store, t, opts)
+    save_threads(store, t, opts, chosen)
+
+
+def reset_benchmark(store, t, nodes, meta):
     if store.mode == "managed":
         store.db.check_space(nodes, t)
     JOB.phase = "reset"
@@ -171,23 +195,18 @@ def autotune(store, t, nodes, meta, out):
     if store.mode == "managed" and meta["removed_keyspaces"]:
         store.db.clear_snapshots(nodes)
     JOB.checkpoint()
+
+
+def autotune(store, t, nodes, meta, out):
+    from . import calibration
+
+    reset_benchmark(store, t, nodes, meta)
     chosen = calibration.run(
         store, {**t, "action": "none", "node": None}, t["calibration"], parent=meta
     )
     t.update(chosen)
-    settings = dict(
-        **chosen,
-        scope=scope(store),
-        calibration=t["calibration"],
-        run_id=meta["id"],
-        workload=t["workload"],
-        distribution=t["distribution"],
-        saved=utc(),
-    )
-    write_json(store.home / "thread-settings.json", settings)
-    JOB.say(
-        f"Saved and applied • load {t['load_threads']} · benchmark {t['threads']} threads"
-    )
+    save_threads(store, t, t["calibration"], chosen)
+    JOB.say(f"Using • load {t['load_threads']} · benchmark {t['threads']} threads")
     write_json(out / "run.json", meta)
     JOB.checkpoint()
     store.db.preflight(nodes, t, store.db.status(nodes[0]))
@@ -256,18 +275,24 @@ def run(store, t, passwords=None):
             db.tune(n, cfg["cluster"])
         if "calibration" in t:
             autotune(store, t, nodes, meta, out)
+        elif t.get("thread_mode") == "manual":
+            reset_benchmark(store, t, nodes, meta)
+            JOB.say(
+                f"Manual settings · load {t['load_threads']} · benchmark {t['threads']} threads"
+            )
+            write_json(out / "run.json", meta)
         if plan(store, t)["load"]:
             JOB.phase = "load"
             store.update(dataset=None)
             JOB.step(
                 f"Loading dataset · {t['load_threads']} threads",
-                50,
+                50 if "calibration" in t else 0,
                 75,
                 t["gb"] * 1_000_000,
                 "records",
             )
             db.prepare(nodes, t)
-            if "calibration" in t and store.mode == "ip":
+            if "reset" in t and store.mode == "ip":
                 fresh.remember(store, nodes, t["keyspace"])
             JOB.checkpoint()
             ycsb.load(db, nodes, t, out / "load.log")

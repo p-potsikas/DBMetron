@@ -435,6 +435,12 @@ function setup() {
 }
 function prepareForm() {
   const t = schema.test;
+  $("threadFields")
+    .querySelectorAll("label:not(:first-child)")
+    .forEach((el) => el.remove());
+  $("threadPanel").hidden = engine !== "cassandra";
+  $("threadMode").value = "automatic";
+  delete $("savedTune").dataset.run;
   $("dbtitle").textContent = "Settings · " + schema.label;
   $("specificSection").hidden = !schema.specific.length;
   for (const id of ["phases", "common", "specific", "options"]) $(id).replaceChildren();
@@ -457,7 +463,12 @@ function prepareForm() {
     showCalibrationSize();
     $("reload").checked = true;
     $("reload").parentElement.hidden = true;
-    for (const id of ["threads", "load_threads"]) $(id).parentElement.hidden = true;
+    for (const id of ["load_threads", "threads"]) {
+      const field = $(id);
+      field.required = true;
+      $("threadFields").append(field.parentElement);
+    }
+    threadControls();
   }
   targets();
 }
@@ -476,9 +487,24 @@ function targets() {
   $("node").disabled = !list.length;
   $("after").disabled = action === "none";
 }
+function threadControls() {
+  const manual = $("threadMode").value === "manual";
+  $("calibrationPanel").hidden = engine !== "cassandra" || manual;
+  $("threadHint").textContent = manual
+    ? "Run with these counts, without calibration. Each value accepts 1–4,096 threads."
+    : "These are fallback counts. If calibration times out before a phase produces a valid sample, that phase uses the value shown here.";
+}
+function useCounts(pair) {
+  $("load_threads").value = pair.load_threads;
+  $("threads").value = pair.threads;
+  $("threadMode").value = "manual";
+  threadControls();
+  preview();
+}
 function test() {
   return {
     profile: cfg.profile,
+    thread_mode: $("threadMode").value,
     ...Object.fromEntries([...Object.keys(schema.test), "node"].map((k) => [k, value($(k))])),
   };
 }
@@ -496,7 +522,13 @@ async function preview() {
       p.estimate +
       " " +
       (p.reset
-        ? "A fresh load follows automatic calibration. " +
+        ? (data.thread_mode === "manual"
+            ? "Manual run · " +
+              data.load_threads +
+              " load threads · " +
+              data.threads +
+              " benchmark threads. "
+            : "A fresh load follows automatic calibration. ") +
           p.reset.keyspaces.length +
           " prior benchmark keyspace(s) selected for reset."
         : p.load
@@ -595,7 +627,8 @@ function controls() {
       $("connected").hidden = true;
     }
   }
-  $("calibrationPanel").hidden = engine !== "cassandra";
+  threadControls();
+  $("useSavedThreads").disabled = busy || dirty || provisioning;
   $("calibrate").disabled = $("run").disabled || provisioning;
   $("engine").disabled = busy || connecting || provisioning;
   document
@@ -1262,32 +1295,135 @@ async function showInventory(id, view) {
     view.textContent = err.message;
   }
 }
-function tuningReport(data) {
+function throughputPlot(counts, points, live) {
+  const max = Math.max(1, ...points.map((p) => p.ops), live?.rate ?? 0);
+  const step = Math.pow(10, Math.floor(Math.log10(max / 4)));
+  const ceiling = Math.ceil(max / (4 * step)) * step * 4;
+  const x = (n) => 88 + (counts.indexOf(n) * 852) / Math.max(1, counts.length - 1);
+  const y = (ops) => 219 - (ops * 190) / ceiling;
+  const color = (p) => (p === "load" ? "var(--teal)" : "var(--blue)");
+  let svg =
+    '<svg viewBox="0 0 982 272" role="img" aria-label="Median throughput in operations per second by thread count">';
+  for (let i = 0; i <= 4; i++) {
+    const v = (i * ceiling) / 4;
+    svg +=
+      '<path stroke="var(--line)" d="M78 ' +
+      y(v) +
+      ' H951"/><text x="69" y="' +
+      (y(v) + 4) +
+      '" text-anchor="end">' +
+      fmt(v, 2) +
+      "</text>";
+  }
+  for (const n of counts) {
+    if (live?.threads === n)
+      svg +=
+        '<rect x="' +
+        (x(n) - 23) +
+        '" y="12" width="46" height="213" fill="var(--warn)" opacity=".09" rx="6"/>';
+    svg += '<text x="' + x(n) + '" y="240" text-anchor="middle">' + fmt(n, 0) + "</text>";
+  }
+  svg += '<text x="510" y="265" text-anchor="middle">Threads</text>';
+  for (const phase of ["load", "benchmark"]) {
+    const series = points.filter((p) => p.phase === phase);
+    if (!series.length) continue;
+    svg +=
+      '<polyline stroke="' +
+      color(phase) +
+      '" fill="none" stroke-width="2.8" points="' +
+      series.map((p) => x(p.n) + "," + y(p.ops)).join(" ") +
+      '"/>';
+    for (const p of series) {
+      const label =
+        modeTitle(phase) +
+        " · " +
+        fmt(p.n, 0) +
+        " threads · " +
+        fmt(p.ops, 2) +
+        " ops/s · " +
+        p.samples +
+        " samples";
+      svg +=
+        '<g transform="translate(' + x(p.n) + " " + y(p.ops) + ')"><title>' + esc(label) + "</title>";
+      if (p.best) svg += '<circle r="10" stroke="' + color(phase) + '" stroke-width="1.5" fill="none"/>';
+      svg +=
+        (phase === "load" ? '<circle r="5"' : '<rect x="-5" y="-5" width="10" height="10" rx="1"') +
+        ' stroke="' +
+        color(phase) +
+        '" stroke-width="2" fill="' +
+        (p.partial ? "var(--card)" : color(phase)) +
+        '"/></g>';
+    }
+  }
+  if (live?.rate != null)
+    svg +=
+      '<circle cx="' +
+      x(live.threads) +
+      '" cy="' +
+      y(live.rate) +
+      '" r="7" stroke="var(--card)" stroke-width="2" fill="var(--warn)"><title>Latest YCSB interval · ' +
+      fmt(live.rate, 1) +
+      " ops/s</title></circle>";
+  const reading = live
+    ? '<span class="warn">' +
+      modeTitle(live.trial_phase) +
+      " · " +
+      fmt(live.threads, 0) +
+      " threads · " +
+      (live.rate == null ? "waiting for YCSB" : fmt(live.rate, 1) + " ops/s live") +
+      "</span>"
+    : "";
+  return (
+    '<div class="threadPlot"><div class="section-title"><h3>Throughput by thread count · ops/s</h3>' +
+    reading +
+    '</div><div class="plotKey"><b>● Load</b><b>■ Benchmark</b><span>Median of successful samples · hollow markers show partial counts</span></div><div class="scroll">' +
+    svg +
+    "</svg></div></div>"
+  );
+}
+function tuningReport(data, live = null) {
   if (!data) return "";
   const opts = data.options,
     scores = data.scores,
     trials = data.trials.filter((r) => r.phase !== "fill");
-  const summary = [];
+  const summary = [],
+    points = [];
   for (const phase of ["load", "benchmark"]) {
     for (const n of opts.threads) {
       const samples = trials.filter((r) => r.phase === phase && r.threads === n);
       if (!samples.length) continue;
       const best = scores[phase]?.find((r) => r.threads === n);
-      const failures = samples.filter((r) => !r.ok).length;
-      const series = samples.filter((r) => r.ok);
+      const failures = samples.filter((r) => !r.ok && r.reason !== "Total calibration timeout").length;
+      const good = samples.filter((r) => r.ok);
+      const values = good.map((r) => r.ops).sort((a, b) => a - b);
+      const median = values.length
+        ? (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2
+        : null;
+      const winner = best && best === scores[phase][0];
+      if (median != null)
+        points.push({
+          phase,
+          n,
+          ops: median,
+          samples: good.length,
+          partial: good.length < opts.repeats,
+          best: winner,
+        });
       summary.push([
-        phase === "load" ? "Load" : "Benchmark",
+        modeTitle(phase),
         n,
-        samples.length + " / " + opts.repeats,
-        best ? fmt(best.ops, 1) : "—",
-        series.length ? fmt(Math.max(...series.map((r) => r.p99_ms))) : "—",
+        good.length + " / " + opts.repeats,
+        fmt(median, 1),
+        good.length ? fmt(Math.max(...good.map((r) => r.p99_ms))) : "—",
         failures
           ? failures + " failed"
-          : !best
-            ? "Pending"
-            : best === scores[phase][0]
-              ? "Highest median"
-              : "Eligible",
+          : winner
+            ? "Highest median"
+            : best
+              ? "Eligible"
+              : data.status === "timed_out"
+                ? "Interrupted"
+                : "Pending",
       ]);
     }
   }
@@ -1316,9 +1452,15 @@ function tuningReport(data) {
       "% saturation threshold · " +
       fmt(opts.repeats, 0) +
       " samples per count</p>";
-  if (data.status === "timed_out")
+  html += throughputPlot(opts.threads, points, live);
+  if (data.status === "timed_out") {
     html +=
-      '<p class="warn">Total calibration timeout reached. Partial results only. No settings were applied.</p>';
+      '<p class="warn">' +
+      (data.selection
+        ? "Calibration time limit reached. The selection uses successful samples only. Configured counts are marked separately."
+        : "Calibration time limit reached. Partial report.") +
+      "</p>";
+  }
   for (const [phase, stop] of Object.entries(data.stops || {})) {
     html +=
       '<p class="notice">' +
@@ -1328,27 +1470,38 @@ function tuningReport(data) {
       (stop.skipped.length ? " Skipped " + esc(stop.skipped.join(", ")) + "." : "") +
       "</p>";
   }
-  if (data.complete) {
+  if (data.complete || data.selection) {
     html +=
       '<div class="tuneCards">' +
       ["load", "benchmark"]
         .map((phase) => {
-          const winner = scores[phase][0];
+          const item = data.selection?.[phase] ?? scores[phase]?.[0];
+          if (!item) return "";
+          const detail =
+            item.source === "configured"
+              ? "Configured fallback · no valid samples"
+              : fmt(item.ops, 1) +
+                " ops/s · " +
+                (item.samples ?? opts.repeats) +
+                " / " +
+                opts.repeats +
+                " samples";
           return (
             "<div>" +
-            (phase === "load" ? "Load threads" : "Benchmark threads") +
-            "<strong>" +
-            winner.threads +
+            modeTitle(phase) +
+            " threads<strong>" +
+            fmt(item.threads, 0) +
             "</strong>" +
-            fmt(winner.ops, 1) +
-            " ops/s</div>"
+            detail +
+            "</div>"
           );
         })
         .join("") +
       "</div>";
     if (
+      data.complete &&
       opts.threads.at(-1) < 4096 &&
-      ["load", "benchmark"].some((p) => scores[p][0].threads === opts.threads.at(-1))
+      ["load", "benchmark"].some((p) => scores[p]?.[0]?.threads === opts.threads.at(-1))
     )
       html +=
         '<p class="mut">A winner is at the upper end of the range. Test higher counts before drawing a conclusion.</p>';
@@ -1368,8 +1521,12 @@ function renderCalibration() {
         ? fmt(data.elapsed_s, 1) + " s elapsed"
         : ""
       : Math.floor(remaining / 60) + "m " + String(remaining % 60).padStart(2, "0") + "s remaining";
-  $("tuneReport").innerHTML = tuningReport(data);
-  $("applyTune").hidden = !data.complete || busy || data.automatic;
+  const current = busy && data.status === "running" && job.progress?.trial_phase ? job.progress : null;
+  const scroll = $("tuneReport").querySelector(".threadPlot .scroll")?.scrollLeft || 0;
+  $("tuneReport").innerHTML = tuningReport(data, current);
+  $("tuneReport").querySelector(".threadPlot .scroll").scrollLeft = scroll;
+  const measured = Object.values(data.selection || {}).some((item) => item.source === "measured");
+  $("applyTune").hidden = !(measured || data.complete) || busy;
 }
 function modeTitle(value) {
   return value.charAt(0).toUpperCase() + value.slice(1);
@@ -1482,7 +1639,8 @@ async function calibrate() {
 function applyCalibration() {
   const d = job.calibration,
     t = test();
-  if (!d?.complete || busy || dirty) throw Error("Finish calibration and save any node edits first.");
+  if (!(d?.selection || d?.complete) || busy || dirty)
+    throw Error("Finish calibration and save any node edits first.");
   if (
     (d.gb != null && Number(t.gb) !== d.gb) ||
     ["workload", "distribution", "rf", "cl", "compression"].some((k) => String(d[k]) !== String(t[k])) ||
@@ -1490,18 +1648,14 @@ function applyCalibration() {
     (mode === "ip" && d.profile !== cfg.profile)
   )
     throw Error("The workload or nodes changed. Calibrate again for these settings.");
-  $("load_threads").value = d.scores.load[0].threads;
-  $("threads").value = d.scores.benchmark[0].threads;
-  $("savedTune").textContent =
-    "Calibration result · Load " +
-    $("load_threads").value +
-    " threads · Benchmark " +
-    $("threads").value +
-    " threads. The next experiment will recalibrate.";
+  useCounts({
+    load_threads: d.selection?.load.threads ?? d.scores.load[0].threads,
+    threads: d.selection?.benchmark.threads ?? d.scores.benchmark[0].threads,
+  });
   location.hash = "experiment";
   preview();
   message(
-    "Both thread counts applied. " +
+    "Manual mode selected. Both counts will be used without recalibration. " +
       (Number(t.target)
         ? "The existing target still caps throughput. Set Target ops/s to 0 for an uncapped run."
         : "Run the experiment to verify them on your full dataset."),
@@ -1515,6 +1669,12 @@ function activeIps() {
 function bindActions() {
   bind("calibrate", calibrate);
   bind("applyTune", applyCalibration);
+  bind("useSavedThreads", () => {
+    if (!job.thread_settings || dirty || busy)
+      throw Error("Check the current nodes before using saved settings.");
+    useCounts(job.thread_settings);
+    message("Manual mode selected. Review the counts and select Run experiment.", false);
+  });
   for (const [id, m] of [
     ["modeIp", "ip"],
     ["modeManaged", "managed"],
@@ -1687,42 +1847,65 @@ function bindActions() {
   };
   $("experiment").oninput = (e) => {
     if (e.target.type === "password") return;
-    if (engine === "cassandra") showCalibrationSize(e.target.name === "calibrationMode");
+    if (engine === "cassandra") {
+      if (e.target.id === "threadMode") threadControls();
+      if (["threads", "load_threads"].includes(e.target.id)) e.target.dataset.edited = "1";
+      showCalibrationSize(e.target.name === "calibrationMode");
+    }
     targets();
     preview();
   };
   bind("run", async () => {
+    if (
+      engine === "cassandra" &&
+      (!$("threads").reportValidity() || !$("load_threads").reportValidity())
+    )
+      return;
     const data = test(),
       p = await api("plan", data);
     if (!p.reset) {
       if (p.load && !confirm(schema.load_warning + "?")) return;
       return start("test", { ...data, confirm_load: p.load });
     }
-    const params = calibrationOptions(),
+    const manual = data.thread_mode === "manual",
+      params = manual ? null : calibrationOptions(),
       cold = $("coldStart").checked;
     if (cold && mode === "ip" && !cfg.cluster.ssh_user)
       throw Error("Enable SSH monitoring in Infrastructure and reconnect for a cold start.");
     const reset = p.reset;
     if (JSON.stringify(reset.nodes) !== JSON.stringify(activeIps()))
       throw Error("The node list changed. Refresh Infrastructure.");
-    const runs = params.threads.length * 5;
+    const runs = manual ? 0 : params.threads.length * 5;
     const warning = [
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
-      calibrationSummary(params, data.gb),
+      manual
+        ? "Manual mode · " +
+          data.load_threads +
+          " load threads · " +
+          data.threads +
+          " benchmark threads. Calibration will be skipped."
+        : calibrationSummary(params, data.gb) +
+          " On timeout, a phase without measurements uses its configured count (load " +
+          data.load_threads +
+          ", benchmark " +
+          data.threads +
+          ").",
       reset.keyspaces.length
         ? "Permanently remove previous benchmark keyspaces if present · " +
           reset.keyspaces.join(", ") +
           (mode === "managed" ? " and clear ycsb snapshots." : ".")
         : "No previous benchmark keyspaces are registered.",
-      "Up to " +
-        runs +
-        " loads and " +
-        runs +
-        " uncapped benchmark trials. Five samples per count, up to " +
-        Math.max(...params.threads) +
-        " threads. Then load " +
-        data.gb +
-        " GB of fresh data.",
+      manual
+        ? "Load " + data.gb + " GB of fresh data."
+        : "Up to " +
+          runs +
+          " loads and " +
+          runs +
+          " uncapped benchmark trials. Five samples per count, up to " +
+          Math.max(...params.threads) +
+          " threads. Then load " +
+          data.gb +
+          " GB of fresh data.",
       cold
         ? "Cold start · restart Cassandra on every listed node after loading. This can interrupt service. Warmup is disabled."
         : "Warmup · " + data.warmup + " s",
@@ -1737,8 +1920,7 @@ function bindActions() {
     await start("test", {
       ...data,
       confirm_load: true,
-      confirm_calibration: true,
-      calibration: params,
+      ...(manual ? {} : { confirm_calibration: true, calibration: params }),
       confirm_reset: reset,
       cold_start: cold,
       confirm_restart: cold ? reset.nodes : [],
@@ -2011,7 +2193,8 @@ function historyItem(m) {
       : "Completed"
     : m.id === job.run_id && busy
       ? "Running"
-      : m.status === "timed_out" || m.calibration?.status === "timed_out"
+      : m.status === "timed_out" ||
+          (m.calibration?.status === "timed_out" && !m.calibration?.result?.selection)
         ? "Calibration timed out"
         : m.status === "cancelled"
           ? "Cancelled"
@@ -2099,9 +2282,18 @@ function historyItem(m) {
     if (m.measurement?.host_monitoring === false)
       html += '<p class="mut">YCSB metrics only. SSH monitoring was disabled.</p>';
   }
+  if (t.thread_mode === "manual")
+    html +=
+      "<p>Manual selection · " +
+      fmt(t.load_threads, 0) +
+      " load threads · " +
+      fmt(t.threads, 0) +
+      " benchmark threads · " +
+      (t.cold_start ? "Cold start" : "Standard start") +
+      "</p>";
   if (m.calibration) {
     const c = m.calibration;
-    if (c.complete)
+    if (c.complete || c.result?.selection)
       html +=
         "<p>Load · " +
         fmt(t.load_threads, 0) +
@@ -2230,17 +2422,20 @@ async function tick() {
     $("savedTune").textContent = saved
       ? "Last saved · Load " +
         saved.load_threads +
-        " threads · Benchmark " +
+        (saved.selection?.load?.source === "configured" ? " threads (fallback)" : " threads") +
+        " · Benchmark " +
         saved.threads +
-        " threads · YCSB " +
+        (saved.selection?.benchmark?.source === "configured" ? " threads (fallback)" : " threads") +
+        " · YCSB " +
         saved.workload +
         " · " +
         saved.distribution +
         (saved.calibration?.mode ? " · " + modeTitle(saved.calibration.mode) : "")
       : "No saved thread settings for these nodes yet.";
-    if (saved) {
-      $("load_threads").value = saved.load_threads;
-      $("threads").value = saved.threads;
+    $("useSavedThreads").hidden = !saved;
+    if ($("threadMode").value === "automatic") {
+      for (const id of ["load_threads", "threads"])
+        if (!$(id).dataset.edited) $(id).value = saved?.[id] ?? schema.test[id].default;
     }
   }
   if (change) {

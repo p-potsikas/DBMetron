@@ -328,6 +328,41 @@ class Web(Fixture):
             self.assertEqual(t["calibration"]["repeats"], 5)
             self.assertNotIn("test-secret", str(t))
 
+    def test_manual_requires_visible_counts_and_reset_confirmation(self):
+        reset = self.client.post("/api/plan", json={}).get_json()["reset"]
+        args = dict(
+            thread_mode="manual",
+            threads=33,
+            load_threads=42,
+            confirm_load=True,
+            confirm_reset=reset,
+        )
+        with patch.object(JOB, "start") as start:
+            for changes in (
+                {"threads": None},
+                {"threads": 0},
+                {"load_threads": 4097},
+                {"thread_mode": "other"},
+                {"confirm_reset": None},
+                {"confirm_load": False},
+            ):
+                self.assertEqual(
+                    self.client.post("/api/test", json={**args, **changes}).status_code,
+                    400,
+                )
+            self.assertEqual(
+                self.client.post(
+                    "/api/test", json={k: v for k, v in args.items() if k != "threads"}
+                ).status_code,
+                400,
+            )
+            start.assert_not_called()
+            self.assertEqual(self.client.post("/api/test", json=args).status_code, 200)
+            test = start.call_args.args[-2]
+            self.assertNotIn("calibration", test)
+            self.assertEqual((test["load_threads"], test["threads"]), (42, 33))
+            self.assertTrue(test["reload"])
+
     def test_legacy_history_downloads(self):
         p = self.s.runs / "old_1"
         p.mkdir()

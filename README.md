@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.10.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.11.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.10.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.10.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.11.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.11.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.10.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.11.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.10.0_all.deb
+sudo apt install ./dbmetron-installer_0.11.0_all.deb
 dbmetron-installer
 ```
 
@@ -37,7 +37,7 @@ dbmetron-installer
 4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
 5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
 
-Apache Cassandra is the only registered database in v0.10.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.11.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -58,7 +58,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.10.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.11.0.
 
 ```bash
 bash install.sh
@@ -66,7 +66,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.9.0
+### Upgrade from v0.3.0 through v0.10.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -306,7 +306,7 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 | Topology change | None |
 
 1. Check the target nodes, storage estimate and start conditions. Leave **Cold start** off for a standard run.
-2. Select **Run experiment**. Review the exact host and keyspace list before confirming. The controller resets previous benchmark data, calibrates the threads and loads a fresh dataset.
+2. Select **Run experiment**. Review the exact host and keyspace list before confirming. The controller resets previous benchmark data, calibrates the threads in Automatic mode and loads a fresh dataset.
 3. In [03 · Monitor](http://127.0.0.1:8080/#monitor), follow the phase log, throughput, read and update p99, errors, and available host samples.
 4. In [04 · Results](http://127.0.0.1:8080/#results), expand the run. Check the error count and monitoring warnings before downloading the files.
 
@@ -331,9 +331,15 @@ Every **Run experiment** starts with a clean benchmark dataset. The controller v
 
 ## Automatic thread calibration
 
-Every Cassandra experiment selects **Load threads** and **Benchmark threads** independently on the starting topology. The controller applies both automatically, records them in `run.json` and saves the most recent pair for the connection mode in `thread-settings.json`. The dashboard displays that pair for matching nodes. The next experiment always measures again.
+Open **Experiment → Experiment threads**. Both **Load threads** and **Benchmark threads** accept integers from 1 to 4,096. Check the two counts before starting.
 
-Open **Experiment → Automatic thread calibration**. Choose the workload, distribution, replication, consistency and compression. Leave the final target at **0** for an uncapped measurement, or choose a positive rate for the experiment. Calibration always runs uncapped.
+- **Automatic** (default) measures the two phases independently on the starting topology. The visible counts are fallbacks if the time limit expires before a phase produces a usable measurement.
+- **Manual** runs YCSB with the two counts you enter and skips calibration. The confirmed data reset, fresh load and optional Cold start still apply.
+- To reuse a result, click **Apply recommended threads** in **Monitor** after calibration or **Use saved threads** in **Experiment** for the same nodes. Both switch to Manual. Review the counts and select **Run experiment**.
+
+DBMetron records the actual counts in `run.json`. Automatic and standalone calibration save the latest pair in `thread-settings.json` for the connection mode when at least one phase has a measurement. A run with two fallbacks leaves previous recommendations intact.
+
+For automatic selection, open **Experiment → Automatic thread calibration**. Choose the workload, distribution, replication, consistency and compression. Leave the final target at **0** for an uncapped measurement, or choose a positive rate for the experiment. Calibration always runs uncapped.
 
 | Mode | Calibration dataset | Seconds per benchmark | Example with 50 GB |
 | --- | --- | --- | --- |
@@ -347,13 +353,15 @@ Switching mode sets its default duration. Fast and Standard accept 5–600 secon
 - **Research** builds one full calibration table. Each load sample inserts a distinct range of keys. If the load sweep stops early, the winning count completes the remaining range. This final fill is excluded from ranking. All benchmark samples use the same table. Prior updates, caches and background compaction can affect later samples. The main experiment still starts with its own fresh dataset.
 - **Thread counts** accepts 2–13 distinct values between 1 and 4,096. Defaults double from 1 through 4,096. High counts can exhaust the controller's memory or OS thread limit. Narrow the range to fit the lab.
 - **Saturation threshold (%)** defaults to 3 and accepts 0.1–100 in steps of 0.1. Each phase stops independently after three successive counts without the requested improvement over the last qualifying median. For example, if throughput levels off at 16, DBMetron tests 32, 64 and 128 before skipping 256 through 4,096.
-- **Total timeout (minutes)** defaults to 60 and accepts 1–10,080 whole minutes. A single time budget covers calibration setup, both sweeps and any Research fill. The controller stops the active YCSB process at expiry and keeps partial reports. It does not apply partial recommendations or start the main experiment. Process shutdown and temporary keyspace cleanup can take additional time. The existing per-trial limits of 30 minutes per load and benchmark duration plus 120 seconds still apply.
+- **Total timeout (minutes)** defaults to 60 and accepts 1–10,080 whole minutes. A single time budget covers calibration setup, both sweeps and any Research fill. At expiry, DBMetron stops the active calibration process, cleans up and continues the experiment with the best available counts. Process shutdown and temporary keyspace cleanup can take additional time. The existing per-trial limits of 30 minutes per load and benchmark duration plus 120 seconds still apply.
 
-Each count receives **five samples** in the dashboard. A failed trial stops escalation in its phase and disqualifies its count. A phase with no eligible count stops the experiment. The highest median operations per second wins, with ties favoring fewer threads. The table reports p99 without a threshold.
+The dashboard requests **five samples** per count. At timeout, even one completed successful sample can qualify a count. DBMetron excludes the interrupted sample. If a phase has no eligible count at timeout, it uses that phase's visible fallback. Cancellation, unconfirmed cleanup and ordinary errors still stop the run.
+
+A failed trial stops escalation in its phase and disqualifies its count. The highest median operations per second wins, with ties favoring fewer threads. The table reports p99 without a threshold.
 
 **Planning time.** A full Research benchmark sweep at 60 seconds takes 13 × 5 × 60 seconds, or 65 minutes, before loading and startup. Increase the timeout or narrow the search if the dashboard warns about the expected duration. **Run calibration only** preserves the current experiment dataset. **Run experiment** removes the confirmed previous data before calibration, even if calibration later times out.
 
-Follow the countdown, medians and skipped counts in **Monitor**. **Results** includes the selected mode and limits. DBMetron attempts to drop its temporary `dbmetron_tune_*` keyspace on completion, failure, timeout or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. Cassandra snapshots may retain data after a drop.
+Watch **Throughput by thread count** in **Monitor**. Each line shows median operations per second for one phase. Hollow markers indicate incomplete sample sets. The live rate comes from YCSB status updates and does not determine the winner. Open **Results** to review the chart, selected counts, sample sizes and any configured fallback. DBMetron attempts to drop its temporary `dbmetron_tune_*` keyspace on completion, failure, timeout or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. Cassandra snapshots may retain data after a drop.
 
 ### Cold start
 
@@ -365,7 +373,7 @@ The first YCSB status interval counts toward the baseline. Warmup is zero. This 
 
 ### Live YCSB progress
 
-**Monitor** shows the last 70 output lines during calibration, loading and measurement. Clear **Follow output** to pause the view. The stage bar uses reported record counts during inserts and elapsed YCSB seconds during timed phases. The overall estimate assigns 25% to each calibration phase, 25% to loading and the remaining 25% to measurement and final checks. It can advance in jumps after early stopping. Unknown-duration steps such as restarts may hold the estimate steady. Only a successful run reaches 100%.
+**Monitor** shows the last 70 output lines during calibration, loading and measurement. Clear **Follow output** to pause the view. The stage bar uses reported record counts during inserts and elapsed YCSB seconds during timed phases. The overall estimate assigns 25% to each calibration phase, 25% to loading and the remaining 25% to measurement and final checks. In Manual mode, loading occupies the first 75%. The estimate can advance in jumps after early stopping. Unknown-duration steps such as restarts may hold the estimate steady. Only a successful run reaches 100%.
 
 ## Hardware inventory
 

@@ -91,6 +91,8 @@ class Sweep(unittest.TestCase):
             rf=1,
             cl="ONE",
             gb=1,
+            threads=27,
+            load_threads=35,
         )
         self.job = Job()
         self.conn = Mock()
@@ -148,8 +150,11 @@ class Sweep(unittest.TestCase):
             dict(mode="standard", threads=[1, 2], timeout_minutes=1, repeats=1)
         )
         self.delay = 21
-        with self.assertRaises(c.BudgetExpired):
-            c.run(self.store, self.test, opts)
+        chosen = c.run(self.store, self.test, opts)
+        self.assertEqual(chosen, dict(load_threads=1, threads=27))
+        self.assertEqual(
+            self.job.calibration["selection"]["benchmark"]["source"], "configured"
+        )
         self.assertEqual([load for load, x in self.calls], [True, True, False])
         self.assertEqual({x["deadline"] for _, x in self.calls}, {160})
         meta = self.metadata()
@@ -169,8 +174,11 @@ class Sweep(unittest.TestCase):
             )
         )
         self.delay = 13
-        with self.assertRaises(c.BudgetExpired):
-            c.run(self.store, self.test, opts)
+        chosen = c.run(self.store, self.test, opts)
+        self.assertEqual(chosen, dict(load_threads=1, threads=27))
+        self.assertEqual(
+            self.job.calibration["selection"]["benchmark"]["source"], "configured"
+        )
         self.assertTrue(all(load for load, x in self.calls))
         self.assertEqual(self.metadata()["result"]["trials"][-1]["phase"], "fill")
         self.assertFalse(self.job.calibration["complete"])
@@ -179,7 +187,77 @@ class Sweep(unittest.TestCase):
         with patch.object(
             c.ycsb, "preflight", side_effect=lambda db: setattr(self, "clock", 170)
         ):
-            with self.assertRaises(c.BudgetExpired):
-                c.run(self.store, self.test, c.settings(dict(timeout_minutes=1)))
+            chosen = c.run(self.store, self.test, c.settings(dict(timeout_minutes=1)))
+            self.assertEqual(chosen, dict(load_threads=35, threads=27))
+            self.assertTrue(
+                all(
+                    v["source"] == "configured"
+                    for v in self.job.calibration["selection"].values()
+                )
+            )
         self.conn.execute.assert_not_called()
         self.assertEqual(self.metadata()["cleanup"], "not created")
+
+    def test_partial_median_excludes_timeout_and_real_failures(self):
+        opts = c.settings(dict(threads=[4, 8, 16, 32]))
+        rows = [
+            dict(phase="load", threads=n, ok=True, ops=v, p99_ms=2)
+            for n, v in [(4, 9)] * 5 + [(8, 20), (8, 12), (16, 100), (32, 16)]
+        ]
+        rows.extend(
+            [
+                dict(
+                    phase="load",
+                    threads=8,
+                    ok=False,
+                    reason="Total calibration timeout",
+                ),
+                dict(
+                    phase="load",
+                    threads=16,
+                    ok=False,
+                    reason="YCSB errors or incomplete trial",
+                ),
+            ]
+        )
+        self.assertEqual([x["threads"] for x in c.rank(rows, opts, "load")], [4])
+        scores = c.rank(rows, opts, "load", partial=True)
+        self.assertEqual([x["threads"] for x in scores], [8, 32, 4])
+        self.assertEqual((scores[0]["samples"], scores[0]["ops"]), (2, 16))
+
+    def test_real_errors_and_cancellation_still_stop(self):
+        from dbmetron.job import Cancelled
+
+        with patch.object(c, "trial", side_effect=Cancelled):
+            with self.assertRaises(Cancelled):
+                c.run(self.store, self.test, c.settings(dict(threads=[2, 4])))
+        self.assertEqual(self.metadata()["status"], "cancelled")
+        self.assertIsNone(self.job.calibration["selection"])
+
+        def fail_cleanup(sql, timeout):
+            if sql.startswith("DROP"):
+                raise LabError("cleanup failed")
+
+        self.conn.execute.side_effect = fail_cleanup
+        self.delay = 65
+        with self.assertRaisesRegex(LabError, "cleanup failed"):
+            c.run(
+                self.store,
+                self.test,
+                c.settings(dict(threads=[2, 4], timeout_minutes=1)),
+            )
+        self.assertIsNone(self.job.calibration["selection"])
+
+    def test_benchmark_timeout_returns_distinct_best_counts(self):
+        opts = c.settings(dict(threads=[8, 16], timeout_minutes=1))
+
+        def trial(db, nodes, test, options, load, log):
+            self.clock += 3.4
+            ops = test["threads"] * (1 if load else -1) + 100
+            return dict(ok=True, ops=ops, p99_ms=0.1)
+
+        with patch.object(c, "trial", side_effect=trial):
+            chosen = c.run(self.store, self.test, opts)
+        self.assertEqual(chosen, dict(load_threads=16, threads=8))
+        self.assertEqual(self.metadata()["status"], "timed_out")
+        self.assertEqual(self.job.calibration["scores"]["benchmark"][1]["samples"], 2)

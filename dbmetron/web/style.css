@@ -1217,3 +1217,43 @@ textarea::placeholder {
 #calibrationPanel #threadRange {
   margin-bottom: 0;
 }
+
+.threadPlot {
+  padding: 16px 0 0;
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.threadPlot svg {
+  display: block;
+  width: 100%;
+  min-width: 630px;
+}
+.threadPlot text {
+  fill: var(--mut);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.threadPlot h3 {
+  margin: 0;
+}
+.threadPlot g {
+  cursor: help;
+}
+.plotKey {
+  display: flex;
+  align-items: center;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--mut);
+  margin: 8px 0 2px;
+}
+.plotKey b:first-child {
+  color: var(--teal);
+}
+.plotKey b:nth-child(2) {
+  color: var(--blue);
+}
+#threadPanel .actions {
+  align-items: center;
+}

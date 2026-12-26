@@ -291,7 +291,12 @@ def create_app(root=DATA):
         with JOB.lock:
             test, options = calibration.validate(s, data)
             JOB.start(
-                s.job_key, "Thread calibration", calibration.run, s, test, options
+                s.job_key,
+                "Thread calibration",
+                experiment.calibrate_only,
+                s,
+                test,
+                options,
             )
         return jsonify(ok=True)
 
@@ -303,8 +308,20 @@ def create_app(root=DATA):
             passwords = {}
             if s.db.key == "cassandra":
                 t = s.test({**b, "reload": True})
-                if b.get("confirm_calibration") is not True:
-                    raise LabError("Confirm automatic thread calibration.")
+                t["thread_mode"] = b.get("thread_mode", "automatic")
+                if t["thread_mode"] == "automatic":
+                    if b.get("confirm_calibration") is not True:
+                        raise LabError("Confirm automatic thread calibration.")
+                    t["calibration"] = calibration.settings(
+                        b.get("calibration", calibration.DEFAULTS),
+                        automatic=True,
+                        gb=t["gb"],
+                    )
+                elif t["thread_mode"] == "manual":
+                    if not {"threads", "load_threads"} <= b.keys():
+                        raise LabError("Specify both manual thread counts.")
+                else:
+                    raise LabError("Choose automatic or manual threads.")
                 if b.get("confirm_reset") != fresh.review(s):
                     raise LabError(
                         "Review and confirm the exact nodes and keyspaces to reset."
@@ -314,11 +331,6 @@ def create_app(root=DATA):
                 if t["cold_start"]:
                     passwords = cold.credentials(s, b, t["reset"])
                     t["warmup"] = 0
-                t["calibration"] = calibration.settings(
-                    b.get("calibration", calibration.DEFAULTS),
-                    automatic=True,
-                    gb=t["gb"],
-                )
             else:
                 t = s.test(b)
             if experiment.plan(s, t)["load"] and b.get("confirm_load") is not True:

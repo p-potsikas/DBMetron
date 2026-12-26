@@ -36,9 +36,7 @@ def remaining(deadline):
     JOB.checkpoint()
     left = deadline - time.monotonic()
     if left <= 0:
-        raise BudgetExpired(
-            "Calibration timed out. Partial results were saved. Increase the total timeout or reduce the search range."
-        )
+        raise BudgetExpired("Total calibration timeout reached.")
     return left
 
 
@@ -193,19 +191,38 @@ def stop_reason(scores, counts, saturation_pct=3):
     return ""
 
 
-def rank(rows, options, phase):
+def rank(rows, options, phase, *, partial=False):
     scores = []
     for n in options["threads"]:
         group = [r for r in rows if r["phase"] == phase and r["threads"] == n]
-        if len(group) == options["repeats"] and all(r["ok"] for r in group):
+        if partial:
+            # An interrupted sample has no measurement. A real failure still disqualifies its count.
+            group = [r for r in group if r.get("reason") != "Total calibration timeout"]
+        if (
+            group
+            and (partial or len(group) == options["repeats"])
+            and all(r["ok"] for r in group)
+        ):
             scores.append(
                 dict(
                     threads=n,
+                    samples=len(group),
                     ops=statistics.median(r["ops"] for r in group),
                     p99_ms=max(r["p99_ms"] for r in group),
                 )
             )
     return sorted(scores, key=lambda r: (-r["ops"], r["threads"]))
+
+
+def selection(scores, test):
+    selected = {}
+    for phase, key in (("load", "load_threads"), ("benchmark", "threads")):
+        ranked = scores.get(phase, [])
+        if ranked:
+            selected[phase] = dict(**ranked[0], source="measured")
+        else:
+            selected[phase] = dict(threads=test[key], source="configured", samples=0)
+    return selected
 
 
 def run(store, t, opts, parent=None):
@@ -269,6 +286,7 @@ def run(store, t, opts, parent=None):
             stops=stops.copy(),
             trials=list(rows),
             scores=scores.copy(),
+            selection=meta["result"].get("selection"),
             complete=meta["complete"],
             gb=t.get("gb"),
             workload=t["workload"],
@@ -333,6 +351,8 @@ def run(store, t, opts, parent=None):
                         else "Completing the shared Research dataset"
                     )
                     log.write(f"\n--- {phase} {n} threads, repetition {repeat} ---\n")
+                    if phase in ("load", "benchmark"):
+                        JOB.progress = dict(JOB.progress, trial_phase=phase, threads=n)
                     row = dict(
                         phase=phase,
                         threads=n,
@@ -460,14 +480,29 @@ def run(store, t, opts, parent=None):
                     raise
         JOB.checkpoint()
         meta.update(status="done", complete=True)
-    except BudgetExpired as exc:
-        meta.update(status="timed_out", error=str(exc))
-        JOB.step(
-            "Calibration timed out",
-            (JOB.progress or {}).get("percent", 0),
-            (JOB.progress or {}).get("percent", 0),
-        )
-        raise
+        meta["result"]["selection"] = selection(scores, t)
+    except BudgetExpired:
+        JOB.checkpoint()
+        if meta["cleanup"] not in ("not created", "removed"):
+            meta.update(
+                status="error", error="Could not confirm calibration keyspace cleanup."
+            )
+            raise LabError(meta["error"]) from None
+        for phase in ("load", "benchmark"):
+            scores[phase] = rank(rows, opts, phase, partial=True)
+        chosen = selection(scores, t)
+        meta.update(status="timed_out")
+        meta["result"]["selection"] = chosen
+        JOB.say("Calibration time limit reached. Retaining completed measurements.")
+        for phase, item in chosen.items():
+            source = (
+                f"{item['samples']} successful samples"
+                if item["source"] == "measured"
+                else "configured fallback, no eligible samples"
+            )
+            JOB.say(f"{phase.title()} · {item['threads']} threads · {source}")
+        position = (JOB.progress or {}).get("percent", 0)
+        JOB.step("Time limit reached · using available results", position, position)
     except Cancelled:
         meta.update(status="cancelled")
         raise
@@ -498,7 +533,8 @@ def run(store, t, opts, parent=None):
             writer.writeheader()
             writer.writerows(rows)
         publish()
+    chosen = meta["result"]["selection"]
     return {
-        "load_threads": scores["load"][0]["threads"],
-        "threads": scores["benchmark"][0]["threads"],
+        "load_threads": chosen["load"]["threads"],
+        "threads": chosen["benchmark"]["threads"],
     }

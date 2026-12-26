@@ -265,10 +265,26 @@
           <h2>YCSB workload</h2>
           <div class="grid three" id="common"></div>
         </section>
+        <section id="threadPanel">
+          <h2>Experiment threads</h2>
+          <div class="grid three" id="threadFields">
+            <label
+              >Thread selection<select id="threadMode">
+                <option value="automatic">Automatic · calibrate before running</option>
+                <option value="manual">Manual · use these counts</option>
+              </select></label
+            >
+          </div>
+          <p class="mut" id="threadHint"></p>
+          <div class="actions">
+            <button id="useSavedThreads" hidden>Use saved threads</button
+            ><span class="mut" id="savedTune"></span>
+          </div>
+        </section>
         <section id="calibrationPanel">
           <h2>Automatic thread calibration</h2>
           <p>
-            Each experiment takes five samples per count and selects the highest median throughput
+            Automatic calibration takes five samples per count and selects the highest median throughput
             separately for loading and benchmarking. There is no p99 limit.
           </p>
           <div class="grid three calibrationModes" role="radiogroup" aria-label="Calibration mode">
@@ -329,11 +345,12 @@
           <p id="calibrationRule" class="mut"></p>
           <p id="calibrationWarning" class="warn" hidden></p>
           <p class="mut">
-            The timeout covers both sweeps together. If it expires, the experiment stops and partial
-            results remain available. High counts can exhaust client resources.
+            The timeout covers both sweeps. On timeout, the experiment continues with the best available
+            median for each phase. A phase with no usable samples uses its configured count above. High
+            counts can exhaust client resources.
           </p>
           <div class="actions">
-            <button id="calibrate">Run calibration only</button><span class="mut" id="savedTune"></span>
+            <button id="calibrate">Run calibration only</button>
           </div>
         </section>
         <section id="startPolicy">
