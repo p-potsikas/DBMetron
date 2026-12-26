@@ -79,11 +79,12 @@ class Reliability(unittest.TestCase):
         self.reset = self.stub(fresh, "reset", return_value=[])
         self.stub(
             fresh,
-            "review",
+            "owned",
             side_effect=lambda s: dict(
                 nodes=["192.0.2.1"], keyspaces=[self.t["keyspace"]]
             ),
         )
+        self.sweep = self.stub(ex.cleanup, "sweep", return_value=[])
         self.stub(rel, "cursors", return_value={})
         self.run_stage = self.stub(ex, "measure")
 
@@ -182,8 +183,8 @@ class Reliability(unittest.TestCase):
 
     def test_ownership_change_blocks_recovery(self):
         self.pipeline()
-        fresh.review.side_effect = None
-        fresh.review.return_value = dict(nodes=["192.0.2.1"], keyspaces=["unrelated"])
+        fresh.owned.side_effect = None
+        fresh.owned.return_value = dict(nodes=["192.0.2.1"], keyspaces=["unrelated"])
         self.stub(ex, "measure_load", side_effect=self.fail)
         with self.assertRaisesRegex(LabError, "ownership changed"):
             ex.run(self.store, self.t)

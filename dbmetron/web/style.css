@@ -2113,3 +2113,10 @@ svg[data-figure] {
   text-align: right;
   color: var(--mut);
 }
+.cleanList {
+  max-height: 180px;
+  overflow: auto;
+  margin: 8px 0 16px;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}

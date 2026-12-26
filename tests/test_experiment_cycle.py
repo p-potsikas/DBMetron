@@ -60,7 +60,7 @@ class AdaptiveCalibration(unittest.TestCase):
                 compression=False,
                 target=350,
                 action="none",
-                reset={},
+                reset=dict(nodes=[], keyspaces=[]),
                 calibration=opts,
             )
             parent = dict(id="cycle", test=t)
@@ -82,6 +82,7 @@ class AdaptiveCalibration(unittest.TestCase):
                 patch.object(calibration.ycsb, "preflight"),
                 patch.object(calibration.IP_ADAPTERS["cassandra"], "preflight"),
                 patch.object(fresh, "reset", return_value=[]),
+                patch.object(experiment.cleanup, "sweep", return_value=[]),
                 patch.object(experiment, "write_json", wraps=write_json),
             ):
                 experiment.autotune(store, t, [node], parent, out)
@@ -129,12 +130,12 @@ class CleanStart(unittest.TestCase):
                     "system": dict(hosts=["abc"]),
                 },
             )
-            review = fresh.review(store)
+            review = fresh.owned(store)
             self.assertEqual(review["keyspaces"], [mine])
             conn = Mock()
             with (
                 patch.object(fresh, "session", return_value=nullcontext(conn)),
-                patch.object(fresh, "verify", return_value=True),
+                patch.object(fresh, "verify", return_value=["usertable"]),
             ):
                 with self.assertRaises(LabError):
                     fresh.reset(store, [node], dict(review, keyspaces=[other]))
@@ -148,7 +149,7 @@ class CleanStart(unittest.TestCase):
                         "DROP KEYSPACE " + mine,
                     ],
                 )
-                self.assertEqual(fresh.review(store)["keyspaces"], [])
+                self.assertEqual(fresh.owned(store)["keyspaces"], [])
 
     def test_table_replacement_and_additional_tables_block_drop(self):
         conn = Mock()

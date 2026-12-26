@@ -435,12 +435,14 @@ Cassandra settings include replication factor, consistency (`ONE`, `QUORUM`, or 
 
 Every **Run experiment** starts with a clean benchmark dataset. The controller verifies cluster identity and requires confirmation before removing data. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset. Check the recorded keyspace in `run.json`.
 
-- **IP mode** tracks benchmark keyspaces for the exact set of registered Cassandra host IDs. DBMetron recognizes successful legacy runs and the saved dataset, then records new table IDs in `datasets.json`. It checks schema and available identity information before removal. A matching name prefix alone never authorizes deletion.
-- **Managed Docker** reserves `ycsb` for the experiment. After confirming removal, DBMetron checks the schema, drops that keyspace if present and attempts to clear its snapshots.
+- **IP mode** tracks benchmark keyspaces for the exact set of registered Cassandra host IDs. DBMetron recognizes successful legacy runs and the saved dataset, then records new table IDs in `datasets.json`. It checks schema and available identity information before removal. Before each run it also looks for benchmark and calibration keyspaces that it has no record of, for example after a crash or a run from another controller. These must have a complete generated name (`dbmetron_` plus 16 or `dbmetron_tune_` plus 20 hexadecimal digits) and the exact benchmark schema. They appear in the confirmation list. A matching name prefix alone never authorizes deletion.
+- **Managed Docker** reserves `ycsb` for the experiment. After confirming removal, DBMetron checks the schema, drops that keyspace if present and clears its snapshots. Leftover calibration keyspaces are handled as in IP mode.
+- **Every node is checked** after the removal and before calibration or Load, in every run of a series. DBMetron waits until the node no longer lists the removed keyspaces, clears snapshots of earlier DBMetron datasets with nodetool over SSH, and reads the snapshot list again. The outcome per node is in `clean_start` in `run.json` and under **Clean start** in Results. A node that still lists a removed keyspace stops the run. Snapshots that cannot be cleared, for example without SSH, are reported. Strict Research Mode stops instead.
+- **Clean on request:** in **Infrastructure**, select **Check monitoring**, then **Clean data** under **Actions**. Dropping a keyspace affects the whole cluster, so the action always covers all nodes. It lists the keyspaces and old snapshots before you confirm. Saved results are not affected.
 - **Run calibration only** leaves the experiment dataset in place. Host recordings and node joins do not run calibration or reset the dataset.
 
 > [!WARNING]
-> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, untracked data, snapshots left by earlier versions and operating system caches may remain. A fresh dataset does not guarantee an empty disk or cold caches.
+> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, empty table directories and operating system caches remain. Avoid sharing one cluster between controllers, because each run removes the benchmark data of the others after confirmation. A fresh dataset does not guarantee an empty disk or cold caches.
 
 ## Automatic thread calibration
 

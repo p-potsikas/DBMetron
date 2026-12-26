@@ -292,9 +292,9 @@ class Cassandra(Adapter):
                     "(data and compaction space)."
                 )
 
-    def clear_snapshots(self, nodes):
-        for n in nodes:
-            nodetool(n, "clearsnapshot --all ycsb", check=False)
+    def clear_snapshots(self, node, keyspaces):
+        names = " ".join(shlex.quote(k) for k in keyspaces)
+        nodetool(node, "clearsnapshot --all -- " + names, 600)
 
     def prepare(self, nodes, t):
         n0 = nodes[0]

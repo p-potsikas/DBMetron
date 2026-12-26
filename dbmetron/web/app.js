@@ -680,7 +680,7 @@ async function preview() {
               " benchmark threads. "
             : "A fresh load follows automatic calibration. ") +
           p.reset.keyspaces.length +
-          " prior benchmark keyspace(s) selected for reset."
+          " recorded benchmark keyspace(s) to remove. Every node is cleaned of earlier test data first."
         : p.load
           ? mode === "ip"
             ? "DBMetron will create a separate " +
@@ -1061,6 +1061,7 @@ function nodeButtons(tr, row) {
     button("Configure JMX", "jmx_plan");
     button("Restore configuration", "jmx_restore");
     if (!row.passed) button("Fix all", "fix");
+    button("Clean data", "clean", "red");
 
     button("Restart", "restart", "red");
   }
@@ -1086,6 +1087,7 @@ function openNode(row, action) {
     settings: "Cassandra settings",
     install: "Install Cassandra",
     restart: "Restart Cassandra",
+    clean: "Clean benchmark data · All nodes",
   }[action];
   $("nodeTitle").textContent = title;
   $("nodeAddress").textContent = (row.hostname ? row.hostname + " · " : "") + row.ip;
@@ -1427,6 +1429,61 @@ function openNode(row, action) {
       lock(false);
     }
   }
+  async function reviewClean() {
+    $("nodeAddress").textContent = cfg.cluster.name || "";
+    lock(true);
+    show("Checking every node for data left by earlier tests…");
+    try {
+      if (mode === "ip" && (dirty || !cfg.profile)) throw Error("Select Check and connect first.");
+      const found = await api("clean/review", { profile: cfg.profile });
+      const names = found.reset.keyspaces;
+      const old = found.nodes.some((n) => n.snapshots !== 0);
+      content.innerHTML =
+        "<p>Dropping a keyspace affects the whole cluster, so this cleans every node below. Only keyspaces created by DBMetron and their snapshots are removed. Saved results stay on this controller.</p>" +
+        "<h3>Keyspaces to remove</h3>" +
+        (names.length
+          ? '<ul class="cleanList">' + names.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>"
+          : "<p>None.</p>") +
+        table(
+          ["Node", "Old snapshots"],
+          found.nodes.map((n) => [
+            n.ip,
+            n.snapshots == null
+              ? "Not reported by this Cassandra version"
+              : n.snapshots
+                ? fmt(n.snapshot_bytes / 1e6, 1) + " MB from " + n.snapshots + " removed dataset(s)"
+                : "None",
+          ]),
+        );
+      if (!names.length && !old) return show("Every node is already clean.");
+      if (old && !found.ssh)
+        show("Old snapshots can only be removed over SSH. Enable SSH monitoring and reconnect.", true);
+      else show("This cannot be undone.");
+      primary("Clean all nodes", async () => {
+        if (
+          !confirm(
+            "Permanently remove all DBMetron benchmark data from " + found.reset.nodes.join(", ") + "?",
+          )
+        )
+          return;
+        lock(true);
+        try {
+          await start("clean", { profile: cfg.profile, confirm: found.reset });
+          lock(false);
+          dialog.close();
+        } catch (e) {
+          lock(false);
+          submit.hidden = true;
+          show(e.message, true);
+        }
+      });
+      submit.className = "red";
+    } catch (e) {
+      show(e.message, true);
+    } finally {
+      lock(false);
+    }
+  }
   async function fixDependencies() {
     if (!review?.token || !row.installable)
       return show(
@@ -1565,6 +1622,10 @@ function openNode(row, action) {
       primary("Install and check", fixDependencies);
     } else if (!row.python) show("Install Python 3 before reviewing the JMX settings.", true);
     else reviewJmx();
+    return;
+  }
+  if (action === "clean") {
+    reviewClean();
     return;
   }
   if (action === "info" || action === "settings") {
@@ -2352,7 +2413,7 @@ function bindActions() {
     )
       return;
     const data = test(),
-      p = await api("plan", data);
+      p = await api("plan", { ...data, discover: true });
     if (!p.reset) {
       if (p.load && !confirm(schema.load_warning + "?")) return;
       return start("test", { ...data, confirm_load: p.load });
@@ -2391,8 +2452,8 @@ function bindActions() {
       reset.keyspaces.length
         ? "Permanently remove previous benchmark keyspaces if present · " +
           reset.keyspaces.join(", ") +
-          (mode === "managed" ? " and clear ycsb snapshots." : ".")
-        : "No previous benchmark keyspaces are registered.",
+          ". Then clear their snapshots and check every node."
+        : "No previous benchmark keyspaces were found. Leftover snapshots are cleared on every node.",
       manual
         ? "Load " + data.gb + " GB of fresh data."
         : "Up to " +
@@ -2787,6 +2848,25 @@ function reliabilityReport(m) {
       "</p>";
   if (m.measurement?.thread_counts?.locked)
     html += '<p class="mut">Strict Research Mode · Thread counts locked</p>';
+  if (m.clean_start?.length) {
+    const issue = m.clean_start.some((r) => !r.clean);
+    html +=
+      "<details" +
+      (issue ? " open" : "") +
+      "><summary>Clean start · " +
+      (issue ? "Some data remained" : "Every node clean") +
+      "</summary>" +
+      table(
+        ["Node", "Status", "Old snapshots cleared (MB)", "Details"],
+        m.clean_start.map((r) => [
+          r.ip,
+          r.clean ? "Clean" : "Not fully clean",
+          fmt(r.cleared_bytes / 1e6, 1),
+          r.detail || "—",
+        ]),
+      ) +
+      "</details>";
+  }
   if (m.disk_preflight?.length) {
     const issue = m.disk_preflight.some((r) => r.status !== "OK");
     html +=

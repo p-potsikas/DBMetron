@@ -5,7 +5,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from . import __version__, cold, environment, reliability, research, validation
+from . import __version__, cleanup, cold, environment, reliability, research, validation
 from .adapters import fresh
 from .errorlog import ErrorLog
 from .job import JOB, Cancelled
@@ -328,8 +328,9 @@ def reset_benchmark(store, t, nodes, meta):
         )
     else:
         meta["removed_keyspaces"] = fresh.reset(store, nodes, t["reset"])
-    if store.mode == "managed" and meta["removed_keyspaces"]:
-        store.db.clear_snapshots(nodes)
+    meta["clean_start"] = cleanup.sweep(store, nodes, t["reset"]["keyspaces"])
+    if t.get("strict_research"):
+        cleanup.require_clean(meta["clean_start"])
     JOB.checkpoint()
 
 
@@ -378,12 +379,13 @@ def run(store, t, passwords=None):
                     ),
                     thread_mode="shared" if "calibration" in t else "manual",
                 )
+                child["reset"] = dict(
+                    nodes=t["reset"]["nodes"],
+                    keyspaces=[previous["keyspace"] if store.mode == "ip" else "ycsb"],
+                )
                 if store.mode == "ip":
-                    child["reset"] = dict(
-                        nodes=t["reset"]["nodes"], keyspaces=[previous["keyspace"]]
-                    )
                     child["keyspace"] = "dbmetron_" + secrets.token_hex(8)
-                if child["reset"] != fresh.review(store):
+                if child["reset"] != fresh.owned(store):
                     raise LabError(
                         "Dataset ownership changed. Review the series before continuing."
                     )
@@ -446,7 +448,7 @@ def attempts(store, t, passwords=None):
                     nodes=t["reset"]["nodes"],
                     keyspaces=[t["keyspace"] if store.mode == "ip" else "ycsb"],
                 )
-                if fresh.review(store) != expected:
+                if fresh.owned(store) != expected:
                     raise LabError(
                         "Dataset ownership changed. Automatic recovery stopped."
                     ) from None
