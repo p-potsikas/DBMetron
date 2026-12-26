@@ -4,7 +4,7 @@ import csv
 import time
 from datetime import datetime, timezone
 
-from . import __version__
+from . import __version__, environment
 from .job import JOB, Cancelled
 from .metrics import Monitor
 from .remote import net_bytes
@@ -150,9 +150,9 @@ def run(store, t):
         database=db.label,
         started=utc(),
         test=t,
-        cluster=cfg["cluster"],
-        nodes=nodes,
-        peer=peer,
+        cluster=environment.public_fields(cfg["cluster"]),
+        nodes=[environment.public_fields(n) for n in nodes],
+        peer=environment.public_fields(peer) if peer else None,
         result={},
         events=[],
         complete=False,
@@ -175,6 +175,10 @@ def run(store, t):
     write_json(out / "run.json", meta)
     try:
         JOB.phase = "prepare"
+        environment.capture(
+            store, nodes + ([peer] if t["action"] == "add" else []), meta, out
+        )
+        JOB.checkpoint()
         ycsb.preflight(db)
         if store.mode == "managed":
             meta["images"] = {n["name"]: db.image(n) for n in nodes}

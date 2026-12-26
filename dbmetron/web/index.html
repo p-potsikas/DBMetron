@@ -93,6 +93,35 @@
               <label id="sshLogin" hidden
                 >Shared SSH username<input type="text" id="sshUser" autocomplete="off" placeholder="lab"
               /></label>
+              <details id="sshOptions" hidden class="bulk">
+                <summary>SSH port and authentication</summary>
+                <div class="grid two">
+                  <label
+                    >SSH port<input
+                      type="number"
+                      id="sshPort"
+                      min="1"
+                      max="65535"
+                      placeholder="SSH config or 22"
+                  /></label>
+                  <label
+                    >Authentication<select id="auth">
+                      <option value="default">OpenSSH config / agent</option>
+                      <option value="key">Named SSH key</option>
+                    </select></label
+                  >
+                </div>
+                <label id="keyLabel" hidden
+                  >Key filename in ~/.ssh<input
+                    id="keyName"
+                    maxlength="63"
+                    autocomplete="off"
+                    placeholder="id_ed25519"
+                /></label>
+                <p class="mut">
+                  Enter only the key filename. Keep private keys and passphrases on the controller.
+                </p>
+              </details>
               <p class="mut" id="sshInfo">CQL alone provides throughput, latency, and error counts.</p>
             </div>
           </div>
@@ -135,6 +164,34 @@
             <button id="save" class="primary edit">Save</button><button id="chk">Check all nodes</button>
           </div>
           <div id="checks"></div>
+        </section>
+        <section id="nodeSetup" hidden>
+          <div class="section-title">
+            <h2>SSH monitoring setup</h2>
+            <span id="healthSummary" role="status"></span>
+          </div>
+          <p>
+            Check Linux hosts before recording. Automatic installation is available for missing Python 3
+            and iproute2 packages on Ubuntu.
+          </p>
+          <div class="actions">
+            <button id="inspectHosts">Check nodes</button>
+            <button id="verifyHosts">Verify monitoring</button>
+          </div>
+          <p id="nodeHelp" class="mut"></p>
+          <div id="healthRows"></div>
+          <div id="review" hidden>
+            <h3>Review installation</h3>
+            <p>
+              Select the hosts you want to update. DBMetron will refresh APT metadata and request the
+              listed packages and their required dependencies using non-interactive sudo.
+            </p>
+            <div id="packageList"></div>
+            <div class="actions">
+              <button id="installHosts" class="primary" disabled>Install missing dependencies</button
+              ><span class="mut" id="chosen"></span>
+            </div>
+          </div>
         </section>
         <section id="manageActions" hidden>
           <h2>Cluster management</h2>

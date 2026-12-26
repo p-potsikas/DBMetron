@@ -360,6 +360,9 @@ class Stub(Adapter):
 class EngineContract(Fixture):
     def setUp(self):
         super().setUp()
+        inventory = patch("dbmetron.environment.collect", return_value={})
+        inventory.start()
+        self.addCleanup(inventory.stop)
         self.stub = Store(Stub(), self.root)
         self.stub.save({"nodes": NODES})
         self.stub.update(active=["n1"])

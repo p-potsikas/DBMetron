@@ -85,10 +85,24 @@ def fields(schema, data, prefix=""):
     return result
 
 
+SSH_OPTIONS = {
+    "ssh_port": string("SSH port", "", r"[0-9]{0,5}"),
+    "ssh_key": string("SSH key name", "", r"(?:id_[A-Za-z0-9_-]{1,60})?"),
+}
+
+
+def ssh_options(raw):
+    options = fields(SSH_OPTIONS, raw)
+    if options["ssh_port"]:
+        options["ssh_port"] = str(integer(options["ssh_port"], 1, 65535, "SSH port"))
+    return options
+
+
 NODE = {
     "name": string("Name", "", r"[A-Za-z0-9_-]{1,30}"),
     "ip": string("IP address", "", r"[0-9.]{7,15}"),
     "user": string("SSH username", "lab", r"[a-z_][a-z0-9_-]{0,31}"),
+    **SSH_OPTIONS,
     "data_dir": string("Data directory", "/data", r"/[A-Za-z0-9._/-]+"),
     "cpus": string("CPU cores", "0-5", r"[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*"),
     "mem_gb": number("RAM (GiB)", 26, 2, 1024),
@@ -152,6 +166,7 @@ class Store:
         for i, raw in enumerate(data["nodes"], 1):
             prefix = f"Node {i} • "
             n = fields(self.node_fields, raw, prefix)
+            n.update(ssh_options(n))
             try:
                 n["ip"] = str(ipaddress.IPv4Address(n["ip"]))
             except ValueError:

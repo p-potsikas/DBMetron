@@ -9,6 +9,7 @@ Each experiment has a directory under `labdata/runs/<run_id>/`, or under the con
 | File | Contents |
 | --- | --- |
 | `run.json` | Configuration, controller version, connection mode, database, node identities, Docker image IDs when available, cluster status, timestamps, events, warnings, and summaries |
+| `environment.json` | Pre-measurement hardware and software inventory by host, available since v0.5.0 |
 | `series.csv` | One row per YCSB reporting interval across the entire workload |
 | `resources.csv` | One row per host and sample interval when resource collection is enabled |
 | `ycsb.log` | Raw output from the YCSB measurement process |
@@ -60,6 +61,25 @@ In `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum
 In v0.4.0, `kind=recording` uses the `observe` phase and records all saved nodes. It is suitable for measuring an external client or an idle system. `kind=join` uses the `transition` phase and includes the active members and joining host. Timing starts after the image is staged. Both kinds generate `run.json` and `resources.csv` without YCSB latency or throughput data.
 
 Each live card plots up to 60 recent samples. CPU and RAM use a 0–100% range. Network charts scale to the recent maximum for each direction on each host. Use the numeric rates for cross-host comparisons. The full CSV retains all measured intervals. A host error appears in `result.monitor_warnings` and leaves other streams running. Check this field even when `complete` is true.
+
+## Environment snapshot
+
+The controller captures `environment.json` once before measurement, outside the timed sampling windows. The top-level fields are `schema_version`, `run_id`, `dbmetron_version`, `captured_utc`, `kind`, `connection_mode` and `nodes`. The UTC timestamp marks the beginning of collection. Host queries run in small parallel batches. Join the per-host entries to `resources.csv` by run ID, node and IP address.
+
+| Node field | Interpretation |
+| --- | --- |
+| `node`, `ip` | Registered name and address |
+| `database` | Engine, database name, observed or previously verified version, configured version when managed, host ID, datacenter and Docker image when available |
+| `status` | `collected`, `ssh_disabled` or `unavailable`. Collection can still include null fields. |
+| `hardware.cpu` | Model and architecture, visible physical cores and logical CPUs, sampled and maximum frequency in MHz |
+| `hardware.ram_total_bytes` | Total visible Linux memory in bytes |
+| `hardware.storage` | Visible devices with byte capacities and reported types. The source is lsblk or a limited /proc/partitions fallback. The managed data filesystem includes total and available bytes when accessible. |
+| `hardware.network` | Interface matching the configured address, MTU and reported link speed in Mbit/s |
+| `hardware.os`, `hardware.python_version` | Distribution, OS version, kernel and Python runtime |
+| `hardware.virtualization` | Detected physical, VM, container or unknown environment and virtualization technology when available |
+| `hardware.ntp_synchronized` | The synchronization flag reported by timedatectl. Null means the state could not be established. |
+
+A disk type describes the device exposed to Linux. An SSD indication is inferred from a non-rotating device. Link speed describes the interface, while RX and TX in the CSV measure observed traffic. A new node may only have a configured Cassandra version before its first startup. Earlier runs remain available without this file. The inventory excludes SSH usernames and key filenames. Review network addresses and device details before publishing.
 
 ## Resource measurements
 

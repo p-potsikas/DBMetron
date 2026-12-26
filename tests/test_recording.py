@@ -45,6 +45,9 @@ class HostTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        inventory = patch("dbmetron.environment.collect", return_value={})
+        inventory.start()
+        self.addCleanup(inventory.stop)
         self.job = Job()
         for module in (api, recording, metrics):
             replace = patch.object(module, "JOB", self.job)
@@ -123,7 +126,9 @@ class HostTests(unittest.TestCase):
         run = self.client.get("/api/runs").get_json()[0]
         self.assertEqual(run["kind"], "recording")
         self.assertTrue(run["stopped_early"])
-        self.assertEqual(set(run["files"]), {"resources.csv", "run.json"})
+        self.assertEqual(
+            set(run["files"]), {"resources.csv", "run.json", "environment.json"}
+        )
         stats = run["result"]["resources"]["observe"]
         self.assertEqual(stats["n1"]["rx_mbps_mean"], 1)
         self.assertEqual(stats["n2"]["ram_pct_peak"], 50)

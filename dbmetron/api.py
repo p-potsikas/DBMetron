@@ -3,16 +3,24 @@
 import re
 import threading
 
-from flask import Flask, abort, jsonify, request, send_file
+from flask import Flask, abort, g, jsonify, request, send_file
 
 from . import __version__, cluster, experiment, recording
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS
 from .connections import IPStore
 from .job import JOB
+from .provision import Provisioner
 from .remote import check_node
 from .settings import DATA, INTERVAL, LabError, Store, integer, read_json
 
-FILES = ("series.csv", "resources.csv", "run.json", "ycsb.log", "load.log")
+FILES = (
+    "series.csv",
+    "resources.csv",
+    "run.json",
+    "environment.json",
+    "ycsb.log",
+    "load.log",
+)
 
 
 def create_app(root=DATA):
@@ -21,7 +29,8 @@ def create_app(root=DATA):
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     stores = {key: Store(db, root) for key, db in ADAPTERS.items()}
     ip_stores = {key: IPStore(db, root) for key, db in IP_ADAPTERS.items()}
-    connection_lock = threading.Lock()
+    setup = Provisioner()
+    mutation_lock = threading.Lock()
     runs = stores[DEFAULT].runs
 
     def current():
@@ -51,6 +60,18 @@ def create_app(root=DATA):
                 request.host_url.rstrip("/"),
             ):
                 abort(403)
+
+            if request.path not in ("/api/cancel", "/api/check", "/api/plan"):
+                if not mutation_lock.acquire(False):
+                    raise LabError(
+                        "Another setup or controller operation is in progress."
+                    )
+                g.mutating = True
+
+    @app.teardown_request
+    def release_operation(error):
+        if g.pop("mutating", False):
+            mutation_lock.release()
 
     @app.errorhandler(LabError)
     def lab_error(e):
@@ -118,15 +139,16 @@ def create_app(root=DATA):
         s = current()
         if s.mode != "ip":
             raise LabError("Select Connect by IP.")
-        if not connection_lock.acquire(False):
-            raise LabError("A connection check is already in progress.")
-        try:
-            with JOB.lock:
-                if JOB.busy():
-                    raise LabError("Wait for the current job to finish.")
-                return jsonify(s.save(body()))
-        finally:
-            connection_lock.release()
+        with JOB.lock:
+            if JOB.busy():
+                raise LabError("Wait for the current job to finish.")
+            return jsonify(s.save(body()))
+
+    @app.post("/api/provision/<action>")
+    def provision(action):
+        if JOB.busy():
+            raise LabError("Wait for the current job to finish before checking nodes.")
+        return jsonify(setup.request(current(), action, body()))
 
     @app.post("/api/config")
     def save():

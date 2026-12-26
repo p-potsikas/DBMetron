@@ -4,7 +4,7 @@ import ipaddress
 import re
 import secrets
 
-from .settings import DATA, LabError, Store, integer, read_json, write_json
+from .settings import DATA, LabError, Store, integer, read_json, ssh_options, write_json
 
 
 def addresses(raw):
@@ -79,7 +79,7 @@ class IPStore(Store):
             dict(identity=self.identity(self.config()), **changes),
         )
 
-    def save(self, data):
+    def endpoints(self, data):
         ips = addresses(data.get("ips"))
         port = integer(data.get("port", self.db.default_port), 1, 65535, "Port")
         user = str(data.get("ssh_user", "")).strip()
@@ -97,9 +97,16 @@ class IPStore(Store):
             )
         ):
             raise LabError("Invalid per-node SSH username or address.")
-        nodes = [
-            dict(name=ip, ip=ip, port=port, user=users.get(ip, user)) for ip in ips
+        options = ssh_options(data) if user else {}
+        return [
+            dict(name=ip, ip=ip, port=port, user=users.get(ip, user), **options)
+            for ip in ips
         ]
+
+    def save(self, data):
+        nodes = self.endpoints(data)
+        user = str(data.get("ssh_user", "")).strip()
+        port = nodes[0]["port"]
         info = self.db.identify(nodes)
         for node, details in zip(nodes, info, strict=True):
             node.update(details)
@@ -120,7 +127,12 @@ class IPStore(Store):
                         stream.close()
         cfg = dict(
             engine=self.db.key,
-            cluster=dict(name=info[0]["cluster_name"], port=port, ssh_user=user),
+            cluster=dict(
+                name=info[0]["cluster_name"],
+                port=port,
+                ssh_user=user,
+                **(ssh_options(data) if user else {}),
+            ),
             nodes=nodes,
             profile=secrets.token_hex(12),
         )

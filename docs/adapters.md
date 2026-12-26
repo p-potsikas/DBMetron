@@ -73,7 +73,10 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 
 | Request | Purpose |
 | --- | --- |
-| `POST /api/connect` | Validate `ips`, a shared `port`, an optional `ssh_user` and an optional `ssh_users` map of registered IPs to SSH login overrides. The response contains a new `profile` identifier. |
+| `POST /api/connect` | Validate `ips`, a shared `port`, optional `ssh_port`, `ssh_key`, `ssh_user` and an optional `ssh_users` map of registered IPs to SSH login overrides. The response contains a new `profile` identifier. |
+| `POST /api/provision/check` | Inspect SSH access and missing monitoring tools. IP mode takes the connection form under `connection`. Managed mode reads saved hosts. |
+| `POST /api/provision/verify` | Inspect dependencies and collect paired counters from ready hosts. |
+| `POST /api/provision/install` | Supply the unchanged connection, a fresh review token, selected IPs in `selected` and explicit `confirm: true`. The server controls all package names and operations. |
 | `POST /api/record` | Start a host recording with `duration` in seconds and the current IP profile. Managed mode uses the saved hosts. |
 | `POST /api/cancel` | End a recording early or cancel the current job for the selected database and mode. |
 | `POST /api/cluster/join` | Managed mode only. Supply the saved host's `name`, `ip` and explicit `confirm_join: true` after confirming the change. |

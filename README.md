@@ -4,9 +4,9 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.4.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.5.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
-[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [Host monitoring](#host-monitoring) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Use a dedicated test cluster on a private network. This release expects Cassandra connections without CQL authentication or TLS. The dashboard has no login and listens on the controller's loopback interface. Keep it there and use an SSH tunnel for remote access.
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.4.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.4.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.5.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.5.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.4.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.5.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.4.0_all.deb
+sudo apt install ./dbmetron-installer_0.5.0_all.deb
 dbmetron-installer
 ```
 
@@ -37,7 +37,7 @@ dbmetron-installer
 4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
 5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
 
-Apache Cassandra is the only registered database in v0.4.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.5.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -58,7 +58,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.4.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.5.0.
 
 ```bash
 bash install.sh
@@ -66,7 +66,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0
+### Upgrade from v0.3.0 or v0.4.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -180,11 +180,13 @@ Leave the tunnel open and visit [http://127.0.0.1:8080](http://127.0.0.1:8080) o
 
 Skip this section for a CQL-only benchmark. In IP mode, set a shared SSH username and override it for hosts that use a different account.
 
-**On each Ubuntu database host**, install any missing prerequisites and start the SSH service.
+### Establish SSH access
+
+DBMetron needs a running SSH server before it can check a host. If SSH is unavailable, use the Ubuntu host console to install and start it. Skip this step if you already have SSH access.
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y openssh-server python3 iproute2
+sudo apt-get install -y openssh-server
 sudo systemctl enable --now ssh
 ```
 
@@ -194,18 +196,36 @@ sudo systemctl enable --now ssh
 ssh-keygen -t ed25519
 ```
 
-For each node, verify its host key on first connection, install the controller's public key if needed, and test noninteractive access. Replace the sample account and addresses before running these commands.
+For each node, verify the host key fingerprint against a trusted source on first connection, install the controller's public key if needed, and test noninteractive access. DBMetron requires an already trusted host key. Replace the sample account and addresses before running these commands.
 
 ```bash
 for ip in 192.168.1.101 192.168.1.102 192.168.1.103; do
   ssh-copy-id "lab@$ip"
-  ssh -o BatchMode=yes "lab@$ip" 'python3 --version && ip -o -4 addr show'
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "lab@$ip" 'uname -s'
 done
 ```
 
 If your key has a passphrase, load it into an SSH agent available to the process running DBMetron. Reopen DBMetron from the desktop launcher or run `bash install.sh --launch` in the source directory.
 
-Return to **01 · Infrastructure** (`#setup`), select **Monitor CPU, RAM, and network usage over SSH**, enter the **Shared SSH username**, and click **Check and connect** again. You can override that login for individual IPs using the optional SSH user field next to each address. DBMetron tests a resource sample from every listed host. Confirm that each row shows `SSH`.
+### Check and install monitoring dependencies
+
+1. Open **Infrastructure → Connect by IP**. Enter the node addresses, enable **Monitor CPU, RAM, and network usage over SSH**, and supply the shared SSH username. Override the username beside an address if needed. You can run the SSH check before saving the database connection.
+2. Expand **SSH port and authentication** for a custom port or named key. Leave the settings at their defaults to use your controller's OpenSSH configuration and agent. For a named identity, enter a filename such as `id_lab` under `~/.ssh` on the controller. Never paste key contents or passwords. In managed mode, enter optional ports and key filenames in the node table and click **Save**.
+3. In **SSH monitoring setup**, select **Check nodes**. A read-only shell check identifies the operating system and checks for Python 3 and the `ip` command, even when Python is missing. **Check and connect** also runs this check when SSH monitoring is selected. Managed mode includes the check under **Check all nodes**.
+4. Review missing packages and select the Ubuntu hosts to update. Click **Install missing dependencies** and confirm the exact IP addresses and package list. All boxes start unchecked. A fresh check replaces the last plan. Confirmation expires after ten minutes and applies to one attempt. DBMetron checks the package list again before installation.
+5. The controller runs APT over SSH with non-interactive sudo, then verifies host readings on updated machines. Click **Verify monitoring** to test every host. It takes two samples and displays CPU and RAM percentages, the selected interface and both network rates. **Available** means the tools are present. **Verified** means the probe obtained actual readings.
+6. In IP mode, click **Check and connect** again to verify Cassandra membership and save the connection. In managed mode, review the Docker checks separately.
+
+Automatic package installation is limited to Ubuntu hosts with APT and permission to run the required commands using `sudo -n`. The only requested packages are missing entries from `python3` and `iproute2`. APT refreshes repository metadata and can install required dependencies. DBMetron does not install Docker, change SSH access, disable swap or start Cassandra as part of this operation. No sudo access is needed for routine host sampling on a standard Ubuntu installation.
+
+If sudo requires a password, ask the host administrator to run the following commands on that node, then check it again. Keep existing access controls in place.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends --no-remove --no-upgrade python3 iproute2
+```
+
+Other Linux distributions support checks and monitoring when the prerequisites are present. Use their native package manager to install missing tools. If a browser session disconnects during installation, wait for the remote operation to finish and run a new check.
 
 ## Record without a workload
 
@@ -256,6 +276,14 @@ In IP mode, a fresh load creates a new keyspace named `dbmetron_<id>`. Even work
 > [!WARNING]
 > Test keyspaces remain on the cluster after a run, including failed or cancelled loads. Check `test.keyspace` in the run's `run.json` before manually removing an unused test keyspace. If you removed the current dataset outside DBMetron, select **Load a fresh dataset** for the next run.
 
+## Hardware inventory
+
+Open **Results**, expand a run and select **View hardware by node**. Download `environment.json` alongside the CSV files. Each new experiment, standalone recording and managed join gets a snapshot before timed sampling starts. For a topology change the snapshot includes the participating hosts and the joining node.
+
+The inventory includes CPU topology and frequency, RAM capacity, visible storage devices, network interface, link speed and MTU, operating system, kernel, virtualization, database version and NTP synchronization when available. Hardware reflects what the remote Linux host can see. A virtual disk, a VM's vCPU count or a virtual interface may differ from the physical host. Unavailable readings are null.
+
+A CQL-only run records the database identities with `ssh_disabled` and makes no SSH inventory requests. If one host cannot be inventoried, its entry is marked `unavailable`. Check the per-node statuses before comparing runs. See the [inventory schema](docs/measurements.md#environment-snapshot).
+
 ## Results
 
 The controller saves each run under `labdata/runs/<run_id>/` by default. The dashboard also provides individual downloads.
@@ -263,6 +291,7 @@ The controller saves each run under `labdata/runs/<run_id>/` by default. The das
 | File | Contents |
 | --- | --- |
 | `run.json` | Configuration, node identities, software version, timestamps, phase events, summaries, warnings, and completion status |
+| `environment.json` | Pre-measurement hardware, software and network inventory per node |
 | `series.csv` | One row per YCSB reporting interval for the entire workload |
 | `resources.csv` | One row per monitored host and sample interval, present when host monitoring runs |
 | `ycsb.log` | Raw YCSB output from the measurement process |
@@ -392,6 +421,8 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 | Dashboard unreachable | Verify that the controller process is still running. On the controller, run `curl -fsS http://127.0.0.1:8080/api/engines`. For remote use, check the tunnel and local port. |
 | Connection check fails | Check the shared CQL port, advertised IPv4 addresses, cluster membership, and authentication and TLS requirements. Two addresses for the same host ID are rejected. |
 | Profile changed in another browser | Reload the dashboard, recheck the selected IPs, and review the plan before starting the run. |
+| SSH check fails | Verify the host fingerprint, user, port and key from the controller account. Load a passphrase-protected identity into its agent. |
+| APT installation fails | Check the selected host's sudo policy, package repositories and APT locks. A password prompt requires manual installation by an administrator. |
 | Missing CPU or network samples | Check `measurement.host_monitoring`, SSH batch access, Python 3, `iproute2`, and whether the supplied IP belongs to a local interface on the node. |
 | Load fails or a reused table is missing | Inspect `load.log` or `ycsb.log`, check free space, and verify the recorded keyspace. Request a fresh load if needed. |
 | Throughput stays below target | Inspect operation errors and controller CPU and network use before attributing the limit to Cassandra. |

@@ -3,7 +3,7 @@
 import time
 from datetime import datetime
 
-from . import __version__
+from . import __version__, environment
 from .experiment import utc
 from .job import JOB, Cancelled
 from .metrics import Monitor
@@ -51,8 +51,8 @@ def run(store, nodes, duration=None):
         started=utc(),
         dbmetron_version=__version__,
         schema_version=1,
-        nodes=nodes,
-        cluster=cfg["cluster"],
+        nodes=[environment.public_fields(n) for n in nodes],
+        cluster=environment.public_fields(cfg["cluster"]),
         complete=False,
         status="running",
         measurement=dict(
@@ -64,12 +64,14 @@ def run(store, nodes, duration=None):
         result={},
     )
     if joining:
-        meta["peer"] = nodes[-1]
+        meta["peer"] = environment.public_fields(nodes[-1])
     else:
         meta["duration_s"] = duration
     path = out / "run.json"
     write_json(path, meta)
     try:
+        JOB.phase = "inventory"
+        environment.capture(store, nodes, meta, out)
         if joining:
             JOB.phase = "prepare"
             members, peer = nodes[:-1], nodes[-1]

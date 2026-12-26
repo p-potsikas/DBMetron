@@ -3,16 +3,41 @@
 import shlex
 import subprocess
 import time
+from pathlib import Path
 
 from .job import JOB
-from .settings import SSH, LabError
+from .settings import SSH, LabError, ssh_options
 
 
 def ssh_args(node, cmd):
+    options = ssh_options(node)
+    flags = []
+    if options["ssh_port"]:
+        flags.extend(["-p", options["ssh_port"]])
+    if options["ssh_key"]:
+        flags.extend(
+            [
+                "-o",
+                "IdentitiesOnly=yes",
+                "-i",
+                str(Path.home() / ".ssh" / options["ssh_key"]),
+            ]
+        )
     return [
         SSH,
         "-o",
         "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
+        *flags,
         "-o",
         "ConnectTimeout=6",
         "-o",

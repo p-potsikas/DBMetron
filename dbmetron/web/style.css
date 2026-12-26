@@ -845,3 +845,85 @@ textarea::placeholder {
     grid-row: 1;
   }
 }
+#nodeSetup[aria-busy="true"] #healthSummary:before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--line);
+  border-top-color: var(--teal);
+  border-radius: 50%;
+  margin-right: 8px;
+  animation: checking 0.8s linear infinite;
+}
+@keyframes checking {
+  to {
+    transform: rotate(360deg);
+  }
+}
+#nodeSetup .ok {
+  color: var(--teal);
+  font-weight: 650;
+}
+#nodeSetup .warn {
+  font-weight: 650;
+}
+#nodeSetup .wraptext {
+  max-width: 330px;
+  min-width: 190px;
+}
+#review {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  margin-top: 18px;
+}
+#review h3 {
+  margin-top: 0;
+}
+#packageList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 12px 0;
+}
+#packageList label {
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 4px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+#packageList label:has(input:checked) {
+  border-color: var(--teal);
+  background: var(--soft);
+}
+#sshOptions {
+  margin-bottom: 10px;
+}
+.nodes td:nth-child(4) {
+  min-width: 92px;
+  width: 8%;
+}
+.nodes td:nth-child(5) {
+  min-width: 125px;
+}
+.nodes td:nth-child(6) {
+  min-width: 125px;
+}
+.hardware {
+  margin: 18px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.hardware summary {
+  color: var(--teal);
+}
+.hardware td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.hardware td:first-child {
+  width: 24%;
+}

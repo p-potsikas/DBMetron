@@ -10,6 +10,7 @@ const label = {
   error: "Failed",
   cancelled: "Cancelled",
   startup: "Starting YCSB",
+  inventory: "Reading hardware",
   observe: "Recording",
   prepare: "Preparing",
   load: "Loading data",
@@ -24,6 +25,8 @@ let catalog,
   engine,
   mode = "ip",
   connecting = false,
+  provisioning = false,
+  review = null,
   schema,
   cfg,
   job = { state: { active: [] }, status: "idle" },
@@ -112,6 +115,7 @@ function field(dest, k, s, val) {
 }
 const value = (e) => (e.type === "checkbox" ? e.checked : e.value);
 function changed() {
+  clearReview();
   message();
   dirty = true;
   $("checks").replaceChildren();
@@ -122,6 +126,12 @@ function row(node) {
   for (const [k, s] of Object.entries(schema.node)) {
     const el = input(s, null, node[k]);
     el.dataset.f = k;
+    if (k === "ssh_port") el.placeholder = "Default";
+    if (k === "ssh_key") {
+      el.placeholder = "Default";
+      el.maxLength = 63;
+      el.autocomplete = "off";
+    }
     tr.insertCell().append(el);
   }
   const del = document.createElement("button");
@@ -188,6 +198,8 @@ function appendIps() {
 function ipHints() {
   const ssh = $("sshEnabled").checked;
   $("sshLogin").hidden = !ssh;
+  $("sshOptions").hidden = !ssh;
+  $("keyLabel").hidden = $("auth").value !== "key";
   $("ipRows")
     .querySelectorAll(".login")
     .forEach((el) => (el.hidden = !ssh));
@@ -207,6 +219,10 @@ function setupIP() {
   $("cqlPort").value = cfg.cluster.port;
   $("sshEnabled").checked = !!cfg.cluster.ssh_user;
   $("sshUser").value = cfg.cluster.ssh_user || "";
+  $("sshPort").value = cfg.cluster.ssh_port || "";
+  $("keyName").value = cfg.cluster.ssh_key || "";
+  $("auth").value = cfg.cluster.ssh_key ? "key" : "default";
+  $("sshOptions").open = !!(cfg.cluster.ssh_key || cfg.cluster.ssh_port);
   ipHints();
   dirty = false;
   const known = cfg.nodes[0]?.known_nodes;
@@ -231,28 +247,44 @@ function setupIP() {
     : "";
   controls();
 }
-async function connect() {
+function connectionForm() {
   if ($("ips").value.trim()) appendIps();
   const ips = ipInputs().map((el) => el.value.trim());
   if (!ips.length || ips.includes(""))
     throw Error("Enter an IPv4 address for each node or remove empty rows.");
   const ssh = $("sshEnabled").checked;
   if (ssh && !$("sshUser").value.trim()) throw Error("Enter the SSH username.");
+  const named = ssh && $("auth").value === "key";
+  if (named && !/^id_[A-Za-z0-9_-]{1,60}$/.test($("keyName").value.trim()))
+    throw Error("Enter a key filename such as id_ed25519.");
+  return {
+    ssh_port: ssh ? $("sshPort").value : "",
+    ssh_key: named ? $("keyName").value.trim() : "",
+    ips,
+    port: $("cqlPort").value,
+    ssh_user: ssh ? $("sshUser").value.trim() : "",
+    ssh_users: ssh
+      ? Object.fromEntries(
+          [...$("ipRows").querySelectorAll(".login")]
+            .map((el, i) => [ips[i], el.value.trim()])
+            .filter(([, login]) => login),
+        )
+      : {},
+  };
+}
+async function connect() {
+  const connection = connectionForm();
+  if (connection.ssh_user) {
+    const checked = await provision("check", connection);
+    if (checked.rows.some((row) => row.status !== "Available")) {
+      $("nodeSetup").scrollIntoView({ block: "center" });
+      throw Error("Review SSH monitoring setup for the listed nodes, then connect again.");
+    }
+  }
   connecting = true;
   controls();
   try {
-    const reply = await api("connect", {
-      ips,
-      port: $("cqlPort").value,
-      ssh_user: ssh ? $("sshUser").value.trim() : "",
-      ssh_users: ssh
-        ? Object.fromEntries(
-            [...$("ipRows").querySelectorAll(".login")]
-              .map((el, i) => [ips[i], el.value.trim()])
-              .filter(([, login]) => login),
-          )
-        : {},
-    });
+    const reply = await api("connect", connection);
     cfg = reply;
     setupIP();
     message("Connected to all listed nodes. Connection settings saved.", false);
@@ -265,6 +297,7 @@ async function connect() {
   }
 }
 function setup() {
+  clearReview();
   const ip = mode === "ip";
   $("modeIp").setAttribute("aria-pressed", String(ip));
   $("modeManaged").setAttribute("aria-pressed", String(!ip));
@@ -368,16 +401,16 @@ function controls() {
   const n = $("nodes").children.length,
     active = job.state.active.length,
     saved = cfg.nodes.length > 0;
-  const off = dirty || busy || !saved;
+  const off = dirty || busy || !saved || provisioning;
   $("nodeCount").textContent = n;
   $("noNodes").hidden = n > 0;
   $("pending").textContent = dirty ? "Unsaved changes" : "";
   document
     .querySelectorAll(".edit,#nodes input,#cluster input,#cluster select")
-    .forEach((x) => (x.disabled = busy));
+    .forEach((x) => (x.disabled = busy || provisioning));
   $("start").disabled = off;
   $("stop").disabled = off || !active || job.state.stopped;
-  $("nst").disabled = dirty || !active;
+  $("nst").disabled = dirty || !active || provisioning;
   $("chk").disabled = off;
   $("wipe").disabled = off;
   $("run").disabled = off || !active || job.state.stopped;
@@ -446,7 +479,26 @@ function controls() {
       $("connected").hidden = true;
     }
   }
-  $("engine").disabled = busy || connecting;
+  $("engine").disabled = busy || connecting || provisioning;
+  $("nodeSetup").hidden = mode === "ip" && !$("sshEnabled").checked;
+  $("nodeHelp").textContent =
+    mode === "managed"
+      ? dirty || !saved
+        ? "Save your hosts before checking them."
+        : "Blank SSH port and key fields use OpenSSH defaults. Named keys must be filenames such as id_ed25519 in ~/.ssh."
+      : "Verify each host key on the controller first. Checks work before you save a connection.";
+  $("inspectHosts").disabled = $("verifyHosts").disabled =
+    busy || connecting || provisioning || (mode === "managed" && (dirty || !saved));
+  $("packageList")
+    .querySelectorAll("input")
+    .forEach((el) => (el.disabled = busy || connecting || provisioning));
+  selection();
+  if (provisioning) {
+    for (const id of ["modeIp", "modeManaged", "record", "run", "connect"]) $(id).disabled = true;
+    $("ipPanel")
+      .querySelectorAll("button,input,textarea,select")
+      .forEach((el) => (el.disabled = true));
+  } else $("auth").disabled = busy || connecting;
 }
 async function check() {
   $("checks").innerHTML = "<p>Checking SSH access…</p>";
@@ -481,6 +533,209 @@ async function start(url, params) {
   await api(url, params);
   location.hash = "monitor";
 }
+function clearReview() {
+  review = null;
+  $("healthRows").replaceChildren();
+  $("packageList").replaceChildren();
+  $("review").hidden = true;
+  $("healthSummary").textContent = "";
+}
+function selection() {
+  const picked = [...$("packageList").querySelectorAll("input:checked")].map((el) => el.value);
+  $("chosen").textContent = picked.length + " selected";
+  $("installHosts").disabled = !review?.token || !picked.length || busy || connecting || provisioning;
+  return picked;
+}
+function showReview(result) {
+  review = result;
+  const rows = result.rows;
+  const ready = rows.filter((r) => ["Verified", "Available"].includes(r.status)).length;
+  const verified = rows.filter((r) => r.status === "Verified").length;
+  $("healthSummary").textContent =
+    ready + " / " + rows.length + " available · " + verified + " verified";
+  $("healthRows").innerHTML = table(
+    ["Host", "OS", "SSH", "Python", "iproute2", "Monitoring", "Details"],
+    rows.map((r) => {
+      const sample = r.sample;
+      return [
+        r.name === r.ip ? r.ip : r.name + " · " + r.ip,
+        r.os || "—",
+        r.ssh ? "Connected" : "Failed",
+        r.python || (r.ssh ? "Missing" : "—"),
+        r.iproute2 ? "Installed" : r.ssh ? "Missing" : "—",
+        r.status,
+        sample
+          ? sample.interface +
+            " · CPU " +
+            fmt(sample.cpu_pct, 1) +
+            "% · RAM " +
+            fmt(sample.ram_pct, 1) +
+            "% · RX " +
+            fmt(sample.rx_mbps) +
+            " / TX " +
+            fmt(sample.tx_mbps) +
+            " Mbit/s"
+          : r.detail ||
+            (r.missing.length ? r.missing.join(", ") : "Use Verify monitoring to test live readings."),
+      ];
+    }),
+  );
+  $("healthRows")
+    .querySelectorAll("tbody tr")
+    .forEach((tr, i) => {
+      const cell = tr.cells[5];
+      cell.className = ["Available", "Verified"].includes(rows[i].status) ? "ok" : "warn";
+      tr.cells[6].className = "wraptext";
+    });
+  $("review").hidden = !result.token;
+  $("packageList").replaceChildren();
+  for (const row of rows.filter((r) => r.installable)) {
+    const label = document.createElement("label");
+    label.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = row.ip;
+    label.append(box, document.createTextNode(row.ip + " · " + row.missing.join(", ")));
+    $("packageList").append(label);
+  }
+  selection();
+}
+async function provision(action, connection) {
+  if (provisioning) throw Error("Setup is already running.");
+  const params = { connection: connection || (mode === "ip" ? connectionForm() : {}) };
+  if (action === "install") {
+    const selected = selection();
+    if (!review?.token || !selected.length) throw Error("Check nodes and select eligible hosts first.");
+    const lines = review.rows
+      .filter((r) => selected.includes(r.ip))
+      .map((r) => r.ip + " · " + r.missing.join(", "));
+    if (
+      !confirm(
+        [
+          "Refresh APT metadata and install these monitoring packages and required dependencies using sudo?",
+          "",
+          ...lines,
+          "",
+          "This changes the selected Ubuntu hosts.",
+        ].join("\n"),
+      )
+    )
+      return;
+    Object.assign(params, { selected, token: review.token, confirm: true });
+  }
+  clearReview();
+  provisioning = true;
+  controls();
+  $("nodeSetup").setAttribute("aria-busy", "true");
+  $("healthSummary").textContent = {
+    check: "Checking SSH access and packages…",
+    verify: "Sampling CPU, RAM and network…",
+    install: "Installing and verifying selected hosts…",
+  }[action];
+  try {
+    const result = await api("provision/" + action, params);
+    showReview(result);
+    if (action === "install") {
+      const done = result.rows.filter(
+        (r) => params.selected.includes(r.ip) && r.status === "Verified",
+      ).length;
+      message(
+        done +
+          " of " +
+          params.selected.length +
+          " selected hosts verified. " +
+          (done === params.selected.length
+            ? mode === "ip"
+              ? "Select Check and connect to save your profile."
+              : "You can now record metrics."
+            : "Review the host details and check again."),
+        done !== params.selected.length,
+      );
+    }
+    return result;
+  } catch (error) {
+    $("healthSummary").textContent = "Setup stopped. Check nodes again.";
+    throw error;
+  } finally {
+    provisioning = false;
+    $("nodeSetup").setAttribute("aria-busy", "false");
+    controls();
+  }
+}
+async function showInventory(id, view) {
+  if (view.dataset.loaded) return;
+  view.textContent = "Loading hardware…";
+  try {
+    const doc = await api("runs/" + encodeURIComponent(id) + "/environment.json");
+    view.replaceChildren();
+    for (const entry of doc.nodes) {
+      const h = entry.hardware;
+      const title = document.createElement("h3");
+      title.textContent = entry.node + (entry.ip === entry.node ? "" : " · " + entry.ip);
+      view.append(title);
+      const db = entry.database;
+      const data = [
+        [
+          "Database",
+          db.name +
+            " · " +
+            (db.version ||
+              (db.configured_version ? "Configured " + db.configured_version : "Unknown version")),
+        ],
+      ];
+      if (h) {
+        const { cpu, network, storage } = h;
+        data.push(
+          ["Operating system", (h.os.name || "Linux") + " · " + h.os.kernel],
+          [
+            "Processor",
+            (cpu.model || cpu.architecture) +
+              " · " +
+              fmt(cpu.physical_cores) +
+              " cores · " +
+              fmt(cpu.logical_cpus) +
+              " logical CPUs",
+          ],
+          ["CPU frequency", fmt(cpu.current_mhz) + " MHz · Max " + fmt(cpu.max_mhz) + " MHz"],
+          ["Memory", h.ram_total_bytes ? fmt(h.ram_total_bytes / 2 ** 30, 2) + " GiB" : "—"],
+          [
+            "Storage",
+            storage.devices
+              .map(
+                (d) =>
+                  d.device +
+                  " · " +
+                  d.type +
+                  " · " +
+                  (d.capacity_bytes ? fmt(d.capacity_bytes / 2 ** 30, 2) + " GiB" : "—"),
+              )
+              .join(" / ") || "Unavailable",
+          ],
+          [
+            "Network",
+            (network.interface || "—") +
+              " · " +
+              fmt(network.link_mbps) +
+              " Mbit/s · MTU " +
+              fmt(network.mtu),
+          ],
+          [
+            "Virtualization",
+            [h.virtualization.type, h.virtualization.technology].filter(Boolean).join(" · "),
+          ],
+          [
+            "NTP synchronization",
+            h.ntp_synchronized == null ? "Unknown" : h.ntp_synchronized ? "Yes" : "No",
+          ],
+        );
+      } else data.push(["Inventory", entry.error || "SSH monitoring was disabled."]);
+      view.insertAdjacentHTML("beforeend", table(["Component", "Observed value"], data));
+    }
+    view.dataset.loaded = "yes";
+  } catch (err) {
+    view.textContent = err.message;
+  }
+}
 function bindActions() {
   for (const [id, m] of [
     ["modeIp", "ip"],
@@ -506,6 +761,10 @@ function bindActions() {
   };
   bind("appendIps", appendIps);
   bind("connect", connect);
+  bind("inspectHosts", () => provision("check"));
+  bind("verifyHosts", () => provision("verify"));
+  bind("installHosts", () => provision("install"));
+  $("packageList").onchange = selection;
   bind("record", () => start("record", { duration: $("duration").value, profile: cfg.profile }));
   bind("join", () => {
     const peer = cfg.nodes.find((n) => n.name === $("candidate").value);
@@ -571,7 +830,10 @@ function bindActions() {
     message("Settings saved.", false);
   });
   $("cluster").oninput = $("nodes").oninput = changed;
-  bind("chk", check);
+  bind("chk", async () => {
+    await provision("check");
+    await check();
+  });
   bind("start", () => start("cluster/start", { count: $("count").value }));
   bind("stop", () => start("cluster/stop", {}));
   bind("nst", async () => {
@@ -999,7 +1261,18 @@ async function runs() {
       .filter((item) => item.engine === engine)
       .map(historyItem)
       .join("") || '<section class="empty">No results yet.</section>';
-  document.querySelectorAll(".run").forEach((e) => (e.open = open.includes(e.dataset.run)));
+  document.querySelectorAll(".run").forEach((e) => {
+    e.open = open.includes(e.dataset.run);
+    if (e.querySelector('a[href$="/environment.json"]')) {
+      const info = document.createElement("details");
+      info.className = "hardware";
+      info.innerHTML = "<summary>View hardware by node</summary><div></div>";
+      e.querySelector(".links").before(info);
+      info.ontoggle = () => {
+        if (info.open) showInventory(e.dataset.run, info.lastElementChild);
+      };
+    }
+  });
 }
 async function tick() {
   const key = engine,
