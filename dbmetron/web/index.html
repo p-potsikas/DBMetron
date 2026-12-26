@@ -265,6 +265,42 @@
           <h2>YCSB workload</h2>
           <div class="grid three" id="common"></div>
         </section>
+        <section id="calibrationPanel">
+          <h2>Automatic thread calibration</h2>
+          <p>
+            Find the highest median throughput separately for loading and benchmarking. Each candidate
+            must complete every repetition without errors. p99 is reported without a limit.
+          </p>
+          <div class="grid">
+            <label>Thread counts<input id="threadRange" value="1, 2, 4, 8, 16, 32, 64" /></label>
+            <label
+              >Records per load<input
+                type="number"
+                min="1000"
+                max="10000000"
+                required
+                value="100000"
+                id="sampleRecords"
+            /></label>
+            <label
+              >Seconds per benchmark<input
+                type="number"
+                min="5"
+                max="600"
+                required
+                value="30"
+                id="sampleSeconds"
+            /></label>
+            <label
+              >Repetitions<input type="number" min="1" max="5" required value="3" id="sampleRepeats"
+            /></label>
+          </div>
+          <p class="mut">
+            Uses your workload, distribution and Cassandra options with no rate cap. Runs on a temporary
+            dataset at fixed topology. Large samples can generate substantial disk and network activity.
+          </p>
+          <button id="calibrate">Calibrate threads</button>
+        </section>
         <section id="specificSection">
           <h2 id="dbtitle"></h2>
           <div class="grid" id="specific"></div>
@@ -290,6 +326,11 @@
           </div>
           <button class="red" id="cancel" disabled>Cancel job</button>
         </div>
+        <section id="liveTune" hidden>
+          <h2>Thread calibration</h2>
+          <div id="tuneReport"></div>
+          <button id="applyTune" class="primary" hidden>Apply recommended threads</button>
+        </section>
         <section id="recordPanel">
           <h2>Record host metrics</h2>
           <p id="recordInfo"></p>

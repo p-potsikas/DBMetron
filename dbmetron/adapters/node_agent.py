@@ -155,10 +155,11 @@ def read_config(ident):
     return docker("exec", ident, "cat", str(CONFIG)) if ident else CONFIG.read_bytes()
 
 
-def write_native(raw, new, backup):
-    stat = CONFIG.stat()
+def write_native(raw, new, backup, path=None):
+    path = path or CONFIG
+    stat = path.stat()
     require(
-        stat.st_nlink == 1 and CONFIG.read_bytes() == raw,
+        stat.st_nlink == 1 and path.read_bytes() == raw,
         "The settings changed. Reload them.",
     )
     with backup.open("xb") as file:
@@ -172,18 +173,19 @@ def write_native(raw, new, backup):
             os.fchown(file.fileno(), stat.st_uid, stat.st_gid)
             os.fchmod(file.fileno(), stat.st_mode & 0o777)
             os.fsync(file.fileno())
-            require(CONFIG.read_bytes() == raw, "The settings changed. Reload them.")
-            os.replace(tmp, CONFIG)
+            require(path.read_bytes() == raw, "The settings changed. Reload them.")
+            os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
 
 
 REPLACE = r"""
 set -eu
-f=/etc/cassandra/cassandra.yaml
+f=${3:-/etc/cassandra/cassandra.yaml}
 test -f "$f" && test ! -L "$f" && test ! -e "$1"
 test "$(sha256sum "$f" | cut -d' ' -f1)" = "$2"
 cp -p "$f" "$1"
+chmod 600 "$1"
 tmp=$(mktemp /etc/cassandra/.dbmetron.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cp -p "$f" "$tmp"
@@ -230,6 +232,205 @@ def settings(ident, name, params):
         "Could not verify the saved configuration. Check the backup on the node.",
     )
     return dict(backup=str(backup), target=name)
+
+
+# The advanced editor handles a pair of fixed paths. Neither path comes from the UI.
+BACKUP_ID = r"[0-9]{16,20}"
+JVM = "jvm-server.options"
+HEAP_LINE = re.compile(rb"(?m)^[ \t]*-Xm([sx])(\d+)([mMgG])[ \t]*\r?$")
+
+
+def heap_values(options):
+    values = {}
+    for match in HEAP_LINE.finditer(options):
+        key = "initial" if match[1] == b"s" else "maximum"
+        require(
+            key not in values, "Duplicate JVM heap flag. Review jvm-server.options."
+        )
+        values[key] = int(match[2]) * (1024 if match[3].lower() == b"g" else 1)
+    require(
+        len(values) == len(re.findall(rb"(?m)^[ \t]*-Xm[sx]", options)),
+        "Unsupported JVM heap unit. Use MiB or GiB.",
+    )
+    return values
+
+
+def heap_edit(options, values):
+    if values == heap_values(options):
+        return options
+    require(
+        isinstance(values, dict)
+        and (not values or set(values) == {"initial", "maximum"}),
+        "Set both JVM heap values.",
+    )
+    clean = HEAP_LINE.sub(b"", options)
+    if not values:
+        return clean
+    lo, hi = values["initial"], values["maximum"]
+    require(
+        type(lo) is int and type(hi) is int and 256 <= lo <= hi <= 1048576,
+        "Set an initial heap of at least 256 MiB and a maximum at least as large.",
+    )
+    return clean.rstrip(b"\r\n") + f"\n-Xms{lo}M\n-Xmx{hi}M\n".encode()
+
+
+def pair_revision(raw, options, ident):
+    return revision(raw + b"\0" + options, ident)
+
+
+def config_command(ident, *args, data=None):
+    """For a stopped DBMetron container, mount only its named configuration volume."""
+    state = docker("inspect", "-f", "{{.State.Status}}", ident).decode().strip()
+    if state == "running":
+        return docker("exec", "-i", "--user", "0", ident, *args, data=data)
+    inspect = json.loads(docker("inspect", ident))[0]
+    volume = "dbmetron-cassandra-conf"
+    require(
+        inspect["Name"] == "/" + CONTAINER
+        and inspect["Config"]["Image"] == "docker.io/library/cassandra:" + VERSION
+        and any(
+            item.get("Destination") == "/etc/cassandra" and item.get("Name") == volume
+            for item in inspect["Mounts"]
+        ),
+        "Start this container or restore its configuration from the host.",
+    )
+    return docker(
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--entrypoint",
+        args[0],
+        "--mount",
+        "type=volume,source=" + volume + ",target=/etc/cassandra",
+        inspect["Image"],
+        *args[1:],
+        data=data,
+    )
+
+
+def file_read(ident, path):
+    if ident:
+        return config_command(
+            ident,
+            "sh",
+            "-ec",
+            'test -f "$1" && test ! -L "$1" && cat "$1"',
+            "read",
+            str(path),
+        )
+    require(
+        path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1,
+        "Expected regular Cassandra configuration files.",
+    )
+    return path.read_bytes()
+
+
+def backups(ident):
+    if ident:
+        items = (
+            config_command(ident, "ls", "-1", str(CONFIG.parent)).decode().splitlines()
+        )
+    else:
+        items = [p.name for p in CONFIG.parent.iterdir()]
+    return sorted(
+        [
+            m[1]
+            for name in items
+            if (
+                m := re.fullmatch(
+                    r"cassandra\.yaml\.dbmetron-(" + BACKUP_ID + r")\.bak", name
+                )
+            )
+        ],
+        reverse=True,
+    )
+
+
+def paired_write(ident, path, old, new, backup):
+    if ident:
+        config_command(
+            ident,
+            "sh",
+            "-c",
+            REPLACE,
+            "dbmetron",
+            str(backup),
+            hashlib.sha256(old).hexdigest(),
+            str(path),
+            data=new,
+        )
+    else:
+        write_native(old, new, backup, path)
+
+
+def configuration(ident, name, params):
+    jvm = CONFIG.with_name(JVM)
+    raw = file_read(ident, CONFIG)
+    options = file_read(ident, jvm)
+    stamp = pair_revision(raw, options, ident)
+    if params["action"] == "config":
+        return dict(
+            target=name,
+            document=raw.decode(),
+            heap=heap_values(options),
+            revision=stamp,
+            backups=backups(ident),
+        )
+    require(
+        stamp == params.get("revision"),
+        "The files changed. Reload this node before saving.",
+    )
+    if params["action"] == "restore":
+        key = params["backup_id"]
+        require(
+            re.fullmatch(BACKUP_ID, key) and key in backups(ident),
+            "The selected backup is unavailable on this node.",
+        )
+        suffix = ".dbmetron-" + key + ".bak"
+        document = file_read(ident, CONFIG.with_name(CONFIG.name + suffix))
+        saved = jvm.with_name(jvm.name + suffix)
+        exists = (
+            (
+                saved.name
+                in config_command(ident, "ls", "-1", str(CONFIG.parent))
+                .decode()
+                .splitlines()
+            )
+            if ident
+            else saved.exists()
+        )
+        updated = (
+            heap_edit(options, heap_values(file_read(ident, saved)))
+            if exists
+            else options
+        )
+    else:
+        document = params["document"].encode()
+        updated = heap_edit(options, params["heap"])
+    require((document, updated) != (raw, options), "The configuration is unchanged.")
+    suffix = ".dbmetron-" + str(time.time_ns()) + ".bak"
+    backup = CONFIG.with_name(CONFIG.name + suffix)
+    paired_write(ident, CONFIG, raw, document, backup)
+    try:
+        paired_write(ident, jvm, options, updated, jvm.with_name(jvm.name + suffix))
+    except Exception:
+        paired_write(
+            ident,
+            CONFIG,
+            document,
+            raw,
+            CONFIG.with_name("rollback-" + str(time.time_ns())),
+        )
+        raise Refused(
+            "The JVM update failed. The previous YAML was restored."
+        ) from None
+    require(
+        file_read(ident, CONFIG) == document and file_read(ident, jvm) == updated,
+        "File verification failed. Review the backups on the host.",
+    )
+    return dict(target=name, backup=str(backup))
 
 
 def apt(package):
@@ -482,6 +683,8 @@ def main(params):
                 ident == params.get("container_id"),
                 "The Docker container changed. Check the node again.",
             )
+        if action in ("config", "apply", "restore"):
+            return configuration(ident, name, params)
         if action in ("save", "settings"):
             return settings(ident, name, params)
         require(action == "restart", "Unknown node operation.")
@@ -494,7 +697,12 @@ def main(params):
 
 if __name__ == "__main__":
     try:
-        result = main(json.loads(sys.argv[1]))
+        if sys.argv[1] == "--input":
+            print("__DBMETRON_CONFIG_INPUT__", file=sys.stderr, flush=True)
+            data = json.loads(sys.stdin.buffer.readline(4096 * 1024))
+        else:
+            data = json.loads(sys.argv[1])
+        result = main(data)
     except Refused as exc:
         result = dict(error=str(exc))
     except PermissionError:

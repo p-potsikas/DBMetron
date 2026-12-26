@@ -115,7 +115,7 @@ def preflight(db):
     raise LabError(f"YCSB binding {db.binding} was not found. Check YCSB_HOME.")
 
 
-def spawn(db, nodes, t, load=False):
+def spawn(db, nodes, t, load=False, *, calibration=None):
     threads = t["load_threads"] if load else t["threads"]
     args = [
         shutil.which("java"),
@@ -136,7 +136,14 @@ def spawn(db, nodes, t, load=False):
     ]
     if t["target"] and not load:
         args.extend(["-target", str(t["target"])])
-    for key, value in props(db, nodes, t, load).items():
+    properties = props(db, nodes, t, load)
+    if calibration:
+        properties.update(
+            recordcount=calibration["records"], table=calibration["table"]
+        )
+        if not load:
+            properties["maxexecutiontime"] = calibration["seconds"]
+    for key, value in properties.items():
         args.extend(["-p", f"{key}={value}"])
     return subprocess.Popen(
         args,

@@ -1053,3 +1053,89 @@ textarea::placeholder {
     flex: 1;
   }
 }
+
+#healthRows .nodeButtons {
+  margin: 0;
+  min-width: 175px;
+}
+#healthRows td:nth-child(3) {
+  white-space: normal;
+  min-width: 105px;
+  max-width: 175px;
+}
+#nodeDialog.advanced {
+  width: min(980px, 96vw);
+}
+#openConfig {
+  background: var(--soft);
+  color: var(--teal);
+  margin: 0 0 12px;
+}
+#fullYaml {
+  height: min(42vh, 455px);
+  min-height: 180px;
+  resize: vertical;
+  white-space: pre;
+  tab-size: 2;
+  font:
+    13px/1.6 ui-monospace,
+    Menlo,
+    monospace;
+  width: 100%;
+  margin: 12px 0;
+  padding: 14px;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#nodeDialog h3 {
+  margin: 10px 0;
+}
+.backupPanel {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 12px 0;
+  padding: 14px;
+}
+.backupPanel summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+#restoreConfig,
+#calibrate {
+  margin-top: 10px;
+}
+.tuneCards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.tuneCards div {
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--teal);
+}
+.tuneCards strong {
+  display: block;
+  font-size: 26px;
+}
+
+#healthRows .nodeButtons {
+  min-width: 210px;
+  flex-wrap: nowrap;
+}
+#nodeDialog.advanced .actions {
+  position: sticky;
+  bottom: -24px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+@media (max-width: 540px) {
+  #nodeDialog.advanced .actions {
+    bottom: -16px;
+  }
+}

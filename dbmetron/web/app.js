@@ -10,6 +10,7 @@ const label = {
   error: "Failed",
   cancelled: "Cancelled",
   startup: "Starting YCSB",
+  benchmark: "Benchmark sweep",
   inventory: "Reading hardware",
   observe: "Recording",
   prepare: "Preparing",
@@ -576,6 +577,8 @@ function controls() {
       $("connected").hidden = true;
     }
   }
+  $("calibrationPanel").hidden = engine !== "cassandra";
+  $("calibrate").disabled = $("run").disabled || provisioning;
   $("engine").disabled = busy || connecting || provisioning;
   document
     .querySelectorAll(".nodeButtons button")
@@ -656,13 +659,14 @@ function showReview(result) {
   $("healthSummary").textContent =
     ready + " / " + rows.length + " available · " + verified + " verified";
   $("healthRows").innerHTML = table(
-    ["Host", "SSH", schema.label, "Monitoring", "Python", "iproute2", "OS", "Details"],
+    ["Host", "SSH", schema.label, "Actions", "Monitoring", "Python", "iproute2", "OS", "Details"],
     rows.map((r) => {
       const sample = r.sample;
       return [
         r.name === r.ip ? r.ip : r.name + " · " + r.ip,
         r.ssh ? "Connected" : "Failed",
         r.database,
+        "",
         r.status,
         r.python || (r.ssh ? "Missing" : "—"),
         r.iproute2 ? "Installed" : r.ssh ? "Missing" : "—",
@@ -686,10 +690,10 @@ function showReview(result) {
   $("healthRows")
     .querySelectorAll("tbody tr")
     .forEach((tr, i) => {
-      const cell = tr.cells[3];
+      const cell = tr.cells[4];
       tr.cells[2].className = rows[i].database.startsWith("Running") ? "ok" : "warn";
       cell.className = ["Available", "Verified"].includes(rows[i].status) ? "ok" : "warn";
-      tr.cells[7].className = "wraptext";
+      tr.cells[8].className = "wraptext";
       nodeButtons(tr, rows[i]);
     });
   $("review").hidden = !result.token;
@@ -808,7 +812,7 @@ function nodeButtons(tr, row) {
     button("Settings", "settings");
     button("Restart", "restart", "red");
   }
-  tr.cells[2].append(group);
+  tr.cells[3].append(group);
 }
 function openNode(row, action) {
   if (provisioning || busy) return;
@@ -842,7 +846,11 @@ function openNode(row, action) {
   dialog.oncancel = (e) => {
     if (working) e.preventDefault();
   };
+  dialog.classList.remove("advanced");
   dialog.onclose = () => {
+    if (dialog.open) return;
+    submit.onclick = null;
+    dialog.classList.remove("advanced");
     sudo.value = "";
     content.replaceChildren();
   };
@@ -854,7 +862,7 @@ function openNode(row, action) {
     working = state;
     dialog.setAttribute("aria-busy", String(state));
     provisioning = state;
-    for (const el of dialog.querySelectorAll("button,input,select")) el.disabled = state;
+    for (const el of dialog.querySelectorAll("button,input,select,textarea")) el.disabled = state;
     controls();
   }
   function request(operation, extra = {}) {
@@ -870,13 +878,15 @@ function openNode(row, action) {
     cancel.textContent = "Cancel";
   }
   async function change(operation, params, summary) {
+    const editing = ["save", "apply", "restore"].includes(operation);
     if (working || !confirm([summary, "Target · " + row.ip, "Continue?"].join("\n\n"))) return;
     lock(true);
     show(
-      operation === "save"
+      editing
         ? "Backing up and saving the configuration…"
         : "Waiting for Cassandra. Keep this window open. This may take several minutes.",
     );
+    let retry = false;
     try {
       const result = await request(operation, { ...params, confirm: true });
       if (review) {
@@ -885,13 +895,12 @@ function openNode(row, action) {
         showReview(review);
       }
       content.replaceChildren();
-      $("nodeTitle").textContent =
-        operation === "save"
-          ? "Settings saved"
-          : operation === "restart"
-            ? "Restart requested"
-            : "Installation completed";
-      if (operation === "save") {
+      $("nodeTitle").textContent = editing
+        ? "Settings saved"
+        : operation === "restart"
+          ? "Restart requested"
+          : "Installation completed";
+      if (editing) {
         show(
           "Backup on " +
             result.target +
@@ -917,14 +926,105 @@ function openNode(row, action) {
         );
       }
     } catch (e) {
-      submit.hidden = true;
-      show(e.message + " Run Check nodes before retrying.", true);
+      if (operation === "apply" && /YAML|heap|cluster_name|port from/.test(e.message)) {
+        retry = true;
+        show(e.message, true);
+      } else {
+        submit.hidden = true;
+        show(e.message + " Run Check nodes before retrying.", true);
+      }
     } finally {
-      sudo.parentElement.hidden = true;
+      if (!retry) sudo.parentElement.hidden = true;
       cancel.textContent = "Close";
       lock(false);
     }
   }
+  async function advanced(elevated = false) {
+    if (working) return;
+    if (
+      !elevated &&
+      !confirm(
+        "Open the full configuration for " +
+          row.ip +
+          "? It may contain credentials. Only continue in a private browser session.",
+      )
+    )
+      return;
+    lock(true);
+    show("Reading cassandra.yaml and jvm-server.options…");
+    try {
+      const data = await request("config", { kind: row.kind, elevated });
+      dialog.classList.add("advanced");
+      content.innerHTML =
+        '<div class="section-title"><h3>cassandra.yaml</h3><span id="lineCount"></span></div><p class="mut">This file may contain secrets. Review changes carefully. Invalid service settings can prevent startup.</p><textarea id="fullYaml" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Full cassandra.yaml"></textarea>' +
+        '<h3>JVM heap</h3><label class="check"><input id="heapDefault" type="checkbox"/>Use the deployment defaults</label><div class="grid two" id="heapSizes"><label>Initial heap · Xms (MiB)<input type="number" id="heapInitial" required min="256" max="1048576"/></label><label>Maximum heap · Xmx (MiB)<input type="number" id="heapMaximum" required min="256" max="1048576"/></label></div>' +
+        '<p class="mut">Leave room for off-heap memory and the operating system. Check the container memory limit before changing these values.</p>' +
+        '<details class="backupPanel"><summary>Restore a backup</summary><p>Backups belong to this node. Earlier YAML-only backups keep the current heap. A restore backs up the current files first.</p><label>Backup on node<select id="backupList"></select></label><button class="red" id="restoreConfig">Restore selected backup</button></details>';
+      const editor = $("fullYaml");
+      editor.value = data.document;
+      editor.oninput = () => {
+        $("lineCount").textContent = fmt(editor.value.split("\n").length, 0) + " lines";
+      };
+      editor.oninput();
+      $("heapDefault").checked = !Object.keys(data.heap).length;
+      $("heapInitial").value = data.heap.initial ?? 1024;
+      $("heapMaximum").value = data.heap.maximum ?? 1024;
+      $("heapDefault").onchange = () => {
+        $("heapSizes").hidden = $("heapDefault").checked;
+      };
+      $("heapDefault").onchange();
+      $("backupList").innerHTML = data.backups.length
+        ? data.backups
+            .map((id) => option(id, new Date(Number(id) / 1e6).toLocaleString("en-GB") + " · " + id))
+            .join("")
+        : option("", "No backups yet");
+      $("restoreConfig").hidden = !data.backups.length;
+      $("restoreConfig").onclick = () =>
+        change(
+          "restore",
+          { kind: row.kind, revision: data.revision, backup_id: $("backupList").value },
+          "Restore " +
+            $("backupList").selectedOptions[0].textContent +
+            "? Unsaved edits in this window will be discarded.",
+        );
+      sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
+      primary("Save configuration", () => {
+        const heap = $("heapDefault").checked
+          ? {}
+          : { initial: $("heapInitial").valueAsNumber, maximum: $("heapMaximum").valueAsNumber };
+        if (!$("heapDefault").checked) {
+          if (!$("heapInitial").reportValidity() || !$("heapMaximum").reportValidity()) return;
+          if (heap.initial > heap.maximum) return show("Initial heap cannot exceed maximum heap.", true);
+        }
+        const documentText = editor.value;
+        const changed = documentText !== data.document.replace(/\r\n/g, "\n");
+        if (!changed && JSON.stringify(heap) === JSON.stringify(data.heap))
+          return show("No configuration changes.", true);
+        change(
+          "apply",
+          {
+            kind: row.kind,
+            revision: data.revision,
+            document: changed ? documentText : data.document,
+            heap,
+          },
+          "Back up and save " +
+            (changed ? "the edited YAML and " : "") +
+            "JVM heap settings? Restart separately to apply them.",
+        );
+      });
+      show(
+        "YAML structure is checked before saving. Cassandra validates deployment-specific options at startup. Docker may reset settings controlled by environment variables.",
+      );
+    } catch (e) {
+      show(e.message, true);
+      sudo.parentElement.hidden = false;
+      primary("Read full configuration with sudo", () => advanced(true));
+    } finally {
+      lock(false);
+    }
+  }
+
   async function load(elevated = false) {
     lock(true);
     show(action === "info" ? "Reading hardware and software…" : "Reading cassandra.yaml…");
@@ -996,6 +1096,14 @@ function openNode(row, action) {
         primary("Read with sudo", () => load(true));
       }
     } finally {
+      if (action === "settings") {
+        const full = document.createElement("button");
+        full.id = "openConfig";
+        full.textContent = "Full YAML, JVM heap & backups";
+        full.onclick = () => advanced(false);
+        content.querySelector("#openConfig")?.remove();
+        content.prepend(full);
+      }
       lock(false);
     }
   }
@@ -1136,7 +1244,149 @@ async function showInventory(id, view) {
     view.textContent = err.message;
   }
 }
+function tuningReport(data) {
+  if (!data) return "";
+  const opts = data.options,
+    scores = data.scores,
+    trials = data.trials;
+  const summary = [];
+  for (const phase of ["load", "benchmark"]) {
+    for (const n of opts.threads) {
+      const samples = trials.filter((r) => r.phase === phase && r.threads === n);
+      if (!samples.length) continue;
+      const best = scores[phase]?.find((r) => r.threads === n);
+      const failures = samples.filter((r) => !r.ok).length;
+      const series = samples.filter((r) => r.ok);
+      summary.push([
+        phase === "load" ? "Load" : "Benchmark",
+        n,
+        samples.length + " / " + opts.repeats,
+        best ? fmt(best.ops, 1) : "—",
+        series.length ? fmt(Math.max(...series.map((r) => r.p99_ms))) : "—",
+        failures
+          ? failures + " failed"
+          : !best
+            ? "Pending"
+            : best === scores[phase][0]
+              ? "Highest median"
+              : "Eligible",
+      ]);
+    }
+  }
+  let html =
+    '<p class="mut">' +
+    esc(data.workload) +
+    " · " +
+    esc(data.distribution) +
+    " · " +
+    fmt(opts.records, 0) +
+    " records per load · " +
+    opts.seconds +
+    " s per benchmark · " +
+    trials.length +
+    " / " +
+    2 * opts.repeats * opts.threads.length +
+    " trials</p>";
+  if (data.complete) {
+    html +=
+      '<div class="tuneCards">' +
+      ["load", "benchmark"]
+        .map((phase) => {
+          const winner = scores[phase][0];
+          return (
+            "<div>" +
+            (phase === "load" ? "Load threads" : "Benchmark threads") +
+            "<strong>" +
+            winner.threads +
+            "</strong>" +
+            fmt(winner.ops, 1) +
+            " ops/s</div>"
+          );
+        })
+        .join("") +
+      "</div>";
+    if (["load", "benchmark"].some((p) => scores[p][0].threads === opts.threads.at(-1)))
+      html +=
+        '<p class="mut">A winner is at the upper end of the range. Test higher counts before drawing a conclusion.</p>';
+  }
+  if (summary.length)
+    html += table(["Phase", "Threads", "Trials", "Median ops/s", "Worst p99 (ms)", "Result"], summary);
+  return html;
+}
+function renderCalibration() {
+  const data = job.calibration;
+  $("liveTune").hidden = !data;
+  if (!data) return;
+  $("tuneReport").innerHTML = tuningReport(data);
+  $("applyTune").hidden = !data.complete || busy;
+}
+async function calibrate() {
+  const t = test(),
+    threads = $("threadRange")
+      .value.trim()
+      .split(/[,\s]+/)
+      .map(Number);
+  if (t.action !== "none") throw Error("Choose a fixed topology before calibrating.");
+  const params = {
+    threads,
+    records: Number($("sampleRecords").value),
+    seconds: Number($("sampleSeconds").value),
+    repeats: Number($("sampleRepeats").value),
+  };
+  if (
+    threads.length < 2 ||
+    threads.length > 12 ||
+    new Set(threads).size !== threads.length ||
+    threads.some((n) => !Number.isInteger(n) || n < 1 || n > 512)
+  )
+    throw Error("Enter 2 to 12 distinct integer thread counts from 1 to 512.");
+  for (const el of $("calibrationPanel").querySelectorAll('input[type="number"]'))
+    if (!el.reportValidity()) return;
+  const runs = threads.length * params.repeats;
+  if (
+    !confirm(
+      [
+        "Calibrate on " + job.state.active.join(", ") + "?",
+        "YCSB " + t.workload + " · " + t.distribution + " · RF " + t.rf + " · " + t.cl,
+        runs +
+          " fresh loads and " +
+          runs +
+          " unlimited-rate benchmarks. Approximately " +
+          fmt((runs * params.records) / 1e6, 3) +
+          " GB of inserts before replication, snapshots and overhead.",
+        "This stresses the cluster and creates and drops one temporary keyspace. Use a dedicated test cluster. The experiment dataset is preserved.",
+      ].join("\n\n"),
+    )
+  )
+    return;
+  await start("calibrate", { ...t, calibration: params, confirm_calibration: true });
+}
+function applyCalibration() {
+  const d = job.calibration,
+    t = test();
+  if (!d?.complete || busy || dirty) throw Error("Finish calibration and save any node edits first.");
+  if (
+    ["workload", "distribution", "rf", "cl", "compression"].some((k) => String(d[k]) !== String(t[k])) ||
+    JSON.stringify(job.state.active) !== JSON.stringify(d.active) ||
+    (mode === "ip" && d.profile !== cfg.profile)
+  )
+    throw Error("The workload or nodes changed. Calibrate again for these settings.");
+  $("load_threads").value = d.scores.load[0].threads;
+  $("threads").value = d.scores.benchmark[0].threads;
+  location.hash = "experiment";
+  preview();
+  message(
+    "Both thread counts applied. " +
+      (Number(t.target)
+        ? "The existing target still caps throughput. Set Target ops/s to 0 for an uncapped run."
+        : "Run the experiment to verify them on your full dataset."),
+    false,
+  );
+}
+
 function bindActions() {
+  bind("calibrate", calibrate);
+  bind("applyTune", applyCalibration);
   for (const [id, m] of [
     ["modeIp", "ip"],
     ["modeManaged", "managed"],
@@ -1487,6 +1737,7 @@ function hostCards() {
     .join("");
 }
 function monitor() {
+  renderCalibration();
   hostCards();
   const resourcesOnly = !!job.kind || (!job.series.length && !busy);
   $("performance").hidden = $("kpis").hidden = resourcesOnly;
@@ -1596,11 +1847,13 @@ function historyItem(m) {
     esc(m.database) +
     "</span><span>" +
     (t.workload ? esc(t.workload) + " · " : "") +
-    (m.kind === "recording"
-      ? "Host recording"
-      : m.kind === "join"
-        ? "Managed join"
-        : fmt(t.gb) + " GB") +
+    (m.kind === "calibration"
+      ? "Thread calibration"
+      : m.kind === "recording"
+        ? "Host recording"
+        : m.kind === "join"
+          ? "Managed join"
+          : fmt(t.gb) + " GB") +
     " · " +
     fmt(m.nodes?.length) +
     (m.nodes?.length === 1 ? " node" : " nodes") +
@@ -1629,6 +1882,10 @@ function historyItem(m) {
       "</p>";
     if (m.measurement?.host_monitoring === false)
       html += '<p class="mut">YCSB metrics only. SSH monitoring was disabled.</p>';
+  }
+  if (m.kind === "calibration") {
+    html += tuningReport({ ...t, options: m.options, ...r, complete: m.complete });
+    html += "<p>Temporary keyspace · " + esc(m.cleanup) + "</p>";
   }
   if (t.note) html += "<p>" + esc(t.note) + "</p>";
   if (m.stopped_early) html += '<p class="mut">Recording stopped early by the operator.</p>';

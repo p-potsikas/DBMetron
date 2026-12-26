@@ -239,11 +239,11 @@ class Provisioner:
             row.get("database") == "Not detected",
         ):
             raise LabError("Deployment changed. Check this node again.")
-        if action in ("install", "save", "restart"):
+        if action in ("install", "save", "apply", "restore", "restart"):
             del self.targets[key]
             self.plan = None
         result = cassandra_admin.execute(node, store.mode, row, action, args)
-        if action in ("install", "save", "restart"):
+        if action in ("install", "save", "apply", "restore", "restart"):
             row = inspect(node)
             self.register(store, node, row)
             result["row"] = row

@@ -5,7 +5,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
-from ..job import JOB
+from ..job import JOB, Cancelled
 from ..settings import LabError
 from .base import EndpointAdapter
 from .cassandra import Cassandra
@@ -31,7 +31,7 @@ def session(node):
     )
     try:
         yield db.connect()
-    except LabError:
+    except (LabError, Cancelled):
         raise
     except Exception as exc:
         raise LabError(f"{ip}:{node['port']} • CQL error. {str(exc)[:360]}") from exc

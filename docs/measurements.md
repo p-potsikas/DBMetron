@@ -101,6 +101,14 @@ Host counters include other processes. Interface traffic includes YCSB, SSH, and
 
 For each phase and node, `result.resources` contains time-weighted means, peaks, valid sample counts, and byte totals. A joining host is monitored before it joins. A departing host is monitored until the end of sampling. Check actual membership before aggregating hosts. When comparing hosts with different CPU counts, account for the number of logical processors represented by each host percentage.
 
+## Thread calibration
+
+Calibration is a pilot for selecting YCSB concurrency. The load phase writes a fresh table for each candidate and repetition. All benchmark trials then use the last successfully loaded table from the winning load count. Updates and cache state carry over between benchmark trials. Each phase alternates ascending and descending thread counts across repetitions. Each trial starts a new YCSB process with no separate warmup or rate target.
+
+`calibration.csv` records phase, thread count, repetition, table, success, operations per second, p99 in milliseconds, operation count, elapsed seconds and failure reason. Throughput comes from YCSB's final overall report. Load latency uses INSERT p99. Benchmark latency uses the larger of the reported READ and UPDATE p99 values. The summary shows the worst trial p99 for each eligible count. These values are not a pooled percentile.
+
+The highest median throughput among counts that completed all repetitions successfully wins each phase. Ties favor fewer threads. No latency threshold enters the ranking. Check for client saturation and confirm the selected counts in a full experiment with host monitoring and representative warmup. Keep pilot and experiment results separate.
+
 ## Comparing runs
 
 - Keep hardware, topology, logical data size, operation mix, key distribution, thread counts, target, phase durations, and warmup policy consistent unless deliberately varying them.

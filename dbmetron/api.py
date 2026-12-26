@@ -5,7 +5,7 @@ import threading
 
 from flask import Flask, abort, g, jsonify, request, send_file
 
-from . import __version__, access, cluster, experiment, recording
+from . import __version__, access, calibration, cluster, experiment, recording
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS
 from .connections import IPStore
 from .job import JOB
@@ -15,6 +15,7 @@ from .settings import DATA, INTERVAL, LabError, Store, integer, read_json
 
 FILES = (
     "series.csv",
+    "calibration.csv",
     "resources.csv",
     "run.json",
     "environment.json",
@@ -277,6 +278,17 @@ def create_app(root=DATA):
         s = current()
         return jsonify(experiment.plan(s, s.test(body())))
 
+    @app.post("/api/calibrate")
+    def calibrate():
+        s = current()
+        data = body()
+        with JOB.lock:
+            test, options = calibration.validate(s, data)
+            JOB.start(
+                s.job_key, "Thread calibration", calibration.run, s, test, options
+            )
+        return jsonify(ok=True)
+
     @app.post("/api/test")
     def test():
         s = current()
@@ -308,6 +320,7 @@ def create_app(root=DATA):
                 series=JOB.series[-720:] if visible else [],
                 latest=JOB.latest.copy() if visible else {},
                 kind=JOB.kind if visible else "",
+                calibration=JOB.calibration if visible else None,
                 hosts=JOB.hosts.copy() if visible else {},
                 errors=JOB.errors.copy() if visible else {},
                 trends={key: list(rows) for key, rows in JOB.trends.items()}

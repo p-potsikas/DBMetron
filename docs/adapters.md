@@ -81,6 +81,9 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/node/install` | In IP mode, select `kind` as `native` or `docker` and explicitly confirm. Boolean `network` opts into private CQL. Boolean `engine` approves installing Docker on Ubuntu. |
 | `POST /api/node/settings` | Submit the detected `kind` to retrieve supported settings and the revision. Optional `elevated` requests a sudo read. |
 | `POST /api/node/save` | Submit the same `kind`, current `revision`, whitelisted integer `changes` and explicit confirmation. Returns the backup path. |
+| `POST /api/node/config` | Read the detected `kind`'s full YAML, heap sizes, file revision and node-local backup IDs. Treat this response as confidential. |
+| `POST /api/node/apply` | Confirm the same `kind` and `revision`, a YAML `document` up to 512 KiB and a `heap` object with `initial` and `maximum` in MiB. An empty object requests defaults. |
+| `POST /api/node/restore` | Confirm `kind`, current `revision` and an available `backup_id` from this node. Restart separately after saving or restoring. |
 | `POST /api/node/restart` | Submit the detected `kind` and explicit confirmation. A successful response includes the readiness check in `ready`. |
 | `POST /api/provision/check` | Inspect SSH access, local database evidence and missing monitoring tools. IP mode takes the connection form under `connection`. Managed mode reads saved hosts. |
 | `POST /api/provision/verify` | Inspect dependencies and collect paired counters from ready hosts. |
@@ -90,6 +93,7 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/cluster/join` | Managed mode only. Supply the saved host's `name`, `ip` and explicit `confirm_join: true` after confirming the change. |
 | `POST /api/plan` | Submit the profile and experiment settings to inspect the estimate and whether a load is required. |
 | `POST /api/test` | Submit the same profile and experiment settings. Include `confirm_load: true` only after reviewing and accepting a load. |
+| `POST /api/calibrate` | Send fixed-topology experiment settings, `confirm_calibration: true` and a `calibration` object such as `{"threads":[2,4,8],"records":100000,"seconds":30,"repeats":3}`. Read trial rows and scores in the job's `calibration` field. |
 | `GET /api/job` | Read progress, current phase, recent samples, and the active run ID. |
 
 A successful reconnection invalidates older profile identifiers. Refresh stale forms before starting a job. IP mode stores its configuration and dataset state in `labdata/engines/<key>/ip/`.

@@ -20,6 +20,7 @@ class Job:
         self.log, self.series, self.latest, self.run_id = [], [], {}, None
         self.hosts, self.errors, self.trends = {}, {}, {}
         self.kind = ""
+        self.calibration = None
 
     def busy(self):
         return self.status == "running"
@@ -50,6 +51,7 @@ class Job:
 
             self.hosts, self.errors, self.trends = {}, {}, {}
             self.kind = ""
+            self.calibration = None
 
             def run():
                 try:
