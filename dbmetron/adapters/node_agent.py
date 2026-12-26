@@ -363,6 +363,33 @@ def paired_write(ident, path, old, new, backup):
         write_native(old, new, backup, path)
 
 
+def heap_settings(ident, name, params):
+    """Expose only Xms and Xmx. Restoring a backup never restores other JVM options."""
+    path = CONFIG.with_name(JVM)
+    raw = file_read(ident, path)
+    stamp = revision(raw, ident)
+    prefix = JVM + ".dbmetron-heap-"
+    keys = backups(ident, prefix)
+    if params["action"] == "heap_read":
+        return dict(target=name, revision=stamp, heap=heap_values(raw), backups=keys)
+    require(stamp == params.get("revision"), "JVM settings changed. Reload this node.")
+    if params["action"] == "heap_restore":
+        key = params["backup_id"]
+        require(re.fullmatch(BACKUP_ID, key) and key in keys, "Unknown heap backup.")
+        values = heap_values(file_read(ident, path.with_name(prefix + key + ".bak")))
+    else:
+        values = params["heap"]
+    new = heap_edit(raw, values)
+    require(raw != new, "Heap settings are unchanged.")
+    backup = path.with_name(prefix + str(time.time_ns()) + ".bak")
+    paired_write(ident, path, raw, new, backup)
+    require(
+        file_read(ident, path) == new,
+        "JVM write verification failed. Check the backup.",
+    )
+    return dict(target=name, backup=str(backup))
+
+
 def configuration(ident, name, params):
     jvm = CONFIG.with_name(JVM)
     raw = file_read(ident, CONFIG)
@@ -827,6 +854,8 @@ def main(params):
                 ident == params.get("container_id"),
                 "The Docker container changed. Check the node again.",
             )
+        if action in ("heap_read", "heap_apply", "heap_restore"):
+            return heap_settings(ident, name, params)
         if action in ("jmx_plan", "jmx_apply", "jmx_restore"):
             return jmx_configuration(ident, name, params)
         if action in ("config", "apply", "restore"):

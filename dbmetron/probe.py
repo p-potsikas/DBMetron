@@ -163,7 +163,7 @@ done
                 if line in ([b"listener-unavailable"], [b"access-denied"]):
                     self.close()
                     return {"issue": line[0].decode()}
-                if len(line) == 8:
+                if len(line) in (8, 12):
                     result = {
                         k: int(v)
                         for k, v in zip(
@@ -183,6 +183,12 @@ done
                         result["host_id"] = line[6].decode()
                     if re.fullmatch(rb"[A-Za-z0-9._+-]{1,60}", line[7]):
                         result["version"] = line[7].decode()
+                    for field, value in zip(
+                        ("heap_used", "heap_committed", "heap_max", "heap_initial"),
+                        line[8:],
+                    ):
+                        if value.isdigit():
+                            result[field] = int(value)
                     return result
         except (OSError, ValueError):
             pass

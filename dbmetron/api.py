@@ -12,6 +12,7 @@ from . import (
     calibration,
     cluster,
     cold,
+    diagnostics,
     experiment,
     export,
     metrics,
@@ -414,6 +415,44 @@ def create_app(root=DATA):
                 run_id=JOB.run_id if visible else None,
                 state=s.state(),
             )
+
+    @app.get("/api/job/diagnostics")
+    def active_diagnostics():
+        phase = request.args.get("phase")
+        if phase not in diagnostics.PHASES:
+            raise LabError("Choose a measured workload phase.")
+        with JOB.lock:
+            if current().job_key != JOB.engine or JOB.run_id != request.args.get("run"):
+                abort(404)
+            if not JOB.run_id:
+                abort(404)
+            folder = runs / JOB.run_id
+            data = JOB.jmx.get(phase, {})
+            origin = data.get("origin")
+            rows = [row for queue in data.get("hosts", {}).values() for row in queue]
+            series = []
+            for row in reversed(JOB.series):
+                if row.get("phase") == phase:
+                    series.append(row.copy())
+                    if len(series) == metrics.LIVE_POINTS:
+                        break
+        return jsonify(
+            diagnostics.analyze(series, rows, phase, origin, diagnostics.links(folder))
+        )
+
+    @app.get("/api/runs/<rid>/diagnostics")
+    def archived_diagnostics(rid):
+        phase = request.args.get("phase")
+        folder = runs / rid
+        if (
+            not re.fullmatch(r"[\w-]+", rid)
+            or folder.is_symlink()
+            or not folder.is_dir()
+        ):
+            abort(404)
+        if phase not in diagnostics.PHASES:
+            raise LabError("Choose a measured workload phase.")
+        return jsonify(diagnostics.saved(folder, phase))
 
     @app.get("/api/runs")
     def history():

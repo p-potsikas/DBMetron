@@ -19,6 +19,9 @@ PRIVATE = tuple(
     for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
 OPTIONS = {
+    "heap_read": {"kind", "sudo_password", "elevated"},
+    "heap_apply": {"kind", "confirm", "revision", "heap", "sudo_password"},
+    "heap_restore": {"kind", "confirm", "revision", "backup_id", "sudo_password"},
     "jmx_plan": {"kind", "sudo_password", "elevated"},
     "jmx_apply": {"kind", "sudo_password", "confirm", "revision"},
     "jmx_restore": {"kind", "sudo_password", "confirm", "revision", "backup_id"},
@@ -77,7 +80,7 @@ def validate(action, args):
     if args.get("kind") not in ("native", "docker"):
         raise LabError("Choose Ubuntu or Docker.")
     if (
-        action not in ("settings", "config", "jmx_plan")
+        action not in ("settings", "config", "jmx_plan", "heap_read")
         and args.get("confirm") is not True
     ):
         raise LabError("Confirm the operation for this node.")
@@ -86,21 +89,30 @@ def validate(action, args):
             raise LabError("Invalid node option.")
     if "sudo_password" in args:
         access.password(args["sudo_password"])
-    if action in ("save", "apply", "restore", "jmx_apply", "jmx_restore"):
+    if action in (
+        "save",
+        "apply",
+        "restore",
+        "jmx_apply",
+        "jmx_restore",
+        "heap_apply",
+        "heap_restore",
+    ):
         if not isinstance(args.get("revision"), str) or not re.fullmatch(
             "[a-f0-9]{64}", args["revision"]
         ):
             raise LabError("Reload the node settings.")
         if action == "jmx_apply":
             return
-        if action in ("restore", "jmx_restore"):
+        if action in ("restore", "jmx_restore", "heap_restore"):
             if not isinstance(args.get("backup_id"), str) or not re.fullmatch(
                 node_agent.BACKUP_ID, args["backup_id"]
             ):
                 raise LabError("Select an existing node backup.")
             return
-        if action == "apply":
-            validate_yaml(args.get("document"))
+        if action in ("apply", "heap_apply"):
+            if action == "apply":
+                validate_yaml(args.get("document"))
             if not isinstance(args.get("heap"), dict):
                 raise LabError("Review JVM heap settings.")
             try:
@@ -152,7 +164,14 @@ def execute(node, mode, row, action, args):
             if not re.fullmatch("[0-9a-f]{64}", ident):
                 raise LabError("Check Docker access and the container ID.")
             params["container_id"] = ident
-        if action in ("apply", "restore", "jmx_apply", "jmx_restore"):
+        if action in (
+            "apply",
+            "restore",
+            "jmx_apply",
+            "jmx_restore",
+            "heap_apply",
+            "heap_restore",
+        ):
             params.update(
                 {
                     k: args[k]
@@ -165,7 +184,10 @@ def execute(node, mode, row, action, args):
     elevated = bool(
         secret
         or args.get("elevated")
-        or (kind == "native" and action not in ("settings", "config", "jmx_plan"))
+        or (
+            kind == "native"
+            and action not in ("settings", "config", "jmx_plan", "heap_read")
+        )
         or (kind == "docker" and (row.get("docker_root") or args.get("engine")))
     )
     secure_input = action in ("config", "apply", "restore")

@@ -192,3 +192,25 @@ The Monitor uses the same deltas and gauges as each row written to `resources.cs
 - `gc_count`, `gc_ms`, `compactions` and `compacted_mib` are interval deltas. Intervals can differ in length at boundaries. Check `interval_s` before comparing magnitudes. Summary bars use phase totals for complete counters.
 - `pending_compactions`, `storage_mib` and `storage_ram_pct` are gauges. The storage ratio describes live SSTable size relative to total RAM and does not measure cache occupancy.
 - Each saved curve contains at most 1,200 evenly indexed observations, including the first and last. Downsampling can omit brief spikes or gaps. Use the complete **Host samples** worksheet or CSV for numerical analysis. The Excel JMX charts and Results share this selection and match hosts by IP. Unavailable observations are blank, and measured zeroes are numeric.
+
+## Bottleneck analysis
+
+The diagnostic timeline pairs YCSB and node samples by their controller-side monotonic timestamps. The two windows must overlap for more than half of **each** duration. Each host sample can be used once. Phases and IPs remain separate. The horizontal origin matches the first node interval start in the phase. The controller timestamps a YCSB report when it arrives, so buffering, SSH delay and collection jitter limit the precision. The combined view displays the matched node reading at the YCSB interval end. A gap means the field or a matching interval was unavailable.
+
+For each operation with p99 data, the reference is the median throughput and the median interval p99 over eligible workload intervals in that phase. Boundary intervals and intervals missing that operation's p99 are excluded. If there are no p99 readings at all, throughput alone is used. **Slow** means throughput at or below 80% of its positive median or p99 at or above 150% of its positive median. Remaining eligible intervals are the reference group.
+
+| Signal | Screening rule |
+| --- | --- |
+| JVM GC | Collection time at least 2% of the matched host interval |
+| Heap | Used heap at least 85% of the JVM maximum |
+| Compaction backlog | At least one pending task |
+| Compaction activity | Compacted bytes increased or a task completed, evaluated separately |
+| CPU or RAM | Host usage at least 90%, evaluated separately |
+| Disk | Busiest device utilization at least 90% or average await at least 20 ms, evaluated separately |
+| Network | Higher of RX and TX at least 90% of the reported link speed for the same interface |
+
+For each signal, DBMetron requires at least eight observed pairs, at least two slow intervals and at least three reference intervals. A candidate needs at least two slow hits, a hit rate of at least 50% during slow intervals and an excess of at least 30 percentage points over the reference hit rate. Missing values count in neither denominator. A signal present throughout a trial may constrain capacity without distinguishing slow intervals.
+
+These are exploratory thresholds. They do not estimate causal effects, significance, or a lagged relationship. GC collection time can include concurrent work and does not measure stop-the-world pauses directly. Compactions may involve other tables. Host activity can include unrelated tasks. Interface speed may describe a virtual device. Compare operating conditions, GC logs, request errors, client headroom and repeat trials before attributing a slowdown.
+
+The JVM probe reads the platform MemoryMXBean through the existing local JMX connection. Negative or unavailable sizes stay blank. Heap percentage requires a positive maximum. Earlier archives can still show the other tracks. Analysis uses the latest 120 intervals per source while live and all eligible intervals for saved evidence. Only the displayed historical timeline is reduced to at most 1,200 points per node.

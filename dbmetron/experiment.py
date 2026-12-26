@@ -117,7 +117,7 @@ def measure_load(db, nodes, t, meta, out):
     started = time.monotonic()
     load = None
     try:
-        load = ycsb.load(db, nodes, t, out / "load.log")
+        load = ycsb.load(db, nodes, dict(t, _load_origin=origin), out / "load.log")
     finally:
         wall = time.monotonic() - started
         result = meta["result"]
@@ -129,9 +129,6 @@ def measure_load(db, nodes, t, meta, out):
                 result["load_warnings"].setdefault(
                     name, "No samples during data loading."
                 )
-        for row in JOB.series:
-            if row["phase"] == "load":
-                row["elapsed_s"] = round(row["elapsed_s"] + started - origin, 4)
         result["phases"] = ycsb.summarize(JOB.series)
         if isinstance(load, dict):
             result["phases"].setdefault("load", {}).update(load, wall_s=round(wall, 4))

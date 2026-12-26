@@ -4,9 +4,9 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.17.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.18.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
-[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Live JMX](#live-jmx-charts) · [Strict Research Mode](#strict-research-mode) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Dataset size sweep](#automatic-dataset-size-sweep) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Bottleneck analysis](#performance-and-node-activity) · [Live JMX](#live-jmx-charts) · [Strict Research Mode](#strict-research-mode) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Dataset size sweep](#automatic-dataset-size-sweep) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Use a dedicated test cluster on a private network. This release expects Cassandra connections without CQL authentication or TLS. The dashboard has no login and listens on the controller's loopback interface. Keep it there and use an SSH tunnel for remote access.
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.17.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.17.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.18.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.18.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.17.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.18.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.17.0_all.deb
+sudo apt install ./dbmetron-installer_0.18.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.17.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.18.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -51,7 +51,7 @@ Apache Cassandra is the only registered database in v0.17.0. The [adapter guide]
    192.168.1.103
    ```
 
-2. For a host check, enter the Linux username and SSH password in **Node 1** and click **Check node**. See [host monitoring](#host-monitoring) for key access and optional package installation. If the table reports **Not detected**, see [Live JMX](#live-jmx-charts) · [Strict Research Mode](#strict-research-mode) · [Node administration](#node-administration) to install a new standalone instance. For a CQL-only test, leave SSH monitoring off. Click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
+2. For a host check, enter the Linux username and SSH password in **Node 1** and click **Check node**. See [host monitoring](#host-monitoring) for key access and optional package installation. If the table reports **Not detected**, see [Node administration](#node-administration) to install a new standalone instance. For a CQL-only test, leave SSH monitoring off. Click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
 3. Click **Configure experiment** to set up your [first experiment](#first-experiment). To record resource usage, enable [host monitoring](#host-monitoring) first.
 
 The × button removes an address from the list. Use **Check and connect** to apply any edits. This mode registers existing members for measurement. The separate, optional node administration actions can install, configure and restart a single instance. To grow a managed cluster, see [Join a node without YCSB](#join-a-node-without-ycsb).
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.17.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.18.0.
 
 ```bash
 bash install.sh
@@ -68,7 +68,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.16.0
+### Upgrade from v0.3.0 through v0.17.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -186,6 +186,7 @@ Select **Apache Cassandra → Infrastructure → Connect by IP**. Enter the node
 | --- | --- |
 | **Info** | Reads the current hostname, operating system, Cassandra status, monitoring dependencies, CPU, RAM, disks, network interface, virtualization and clock synchronization. Basic information remains visible if hardware collection fails. |
 | **Install Cassandra** | Appears for **Not detected** in IP mode. Installs a new standalone Apache Cassandra 5.0.9 node after you choose a method and confirm the IP. |
+| **JVM heap** | Reads and edits only the node's Xms and Xmx options. Includes a dedicated backup and restore action. |
 | **Settings** | Opens quick numeric settings, the full YAML editor, JVM heap controls and backups for this node. |
 | **Restart** | Restarts only the detected service or container after a separate confirmation. The controller checks `nodetool statusbinary` afterwards. |
 
@@ -228,12 +229,32 @@ The Linux probe reads whole-device disk counters and collects CPU, RAM and netwo
 
 If local JMX is restricted, keep the access policy in place. DBMetron leaves unavailable fields blank and identifies missing instrumentation in Results. CQL-only operation still records YCSB metrics. **Verify all metrics** checks both Linux and Cassandra using the same sampler as the benchmark.
 
+### Performance and node activity
+
+Open **Monitor → Cassandra JMX by node → Performance and node activity**. Choose **Load** or **Run · Baseline**, a node and a p99 operation. The shared time axis lines up YCSB throughput and operation-specific interval p99 with collection time, pending and completed compactions, compacted MiB, heap usage, host CPU, disk activity and link usage where available. Each track keeps its own units. Move the pointer, tap the chart or focus it and use the arrow keys to inspect a time interval.
+
+**Automatic bottleneck analysis** screens every sampled node. Shaded intervals flag slowdowns. Expand **Evidence and thresholds** to compare how often each signal appeared during slow and reference intervals. Select a different p99 operation to check mixed workloads. The live view uses the latest 120 intervals per source. **Results** analyzes the full saved phase, including older runs with suitable CSV data. **Compare** lets you switch between selected experiments in the diagnostic view. The Excel **Bottleneck evidence** sheet lists the per-operation counts, thresholds, percentage-point differences and candidate signals.
+
+A candidate means a signal occurred disproportionately often during slow intervals. The YCSB series describes the whole workload. Several nodes can share a signal, and client saturation or a configured target rate can also constrain throughput. Confirm a suspected bottleneck by changing one condition at a time and repeating the trial. See [the diagnostic method](docs/measurements.md#bottleneck-analysis) for eligibility rules and limitations.
+
+### Adjust the heap on one node
+
+1. Open **Infrastructure → Check monitoring → Verify all metrics**, then select **JVM heap** on the intended node. Check the last sampled heap usage and maximum against the configured flags.
+2. Clear **Use the deployment defaults**. Enter Xms and Xmx in MiB, with Xms at least 256 and no greater than Xmx. Reserve headroom for off-heap allocations, file cache and the operating system. Check the container limit separately.
+3. Choose **Save heap** and confirm the target. DBMetron backs up `jvm-server.options` on that node and writes only the two heap options. The dedicated editor never sends the YAML document to the browser. Use **Restore heap** in this dialog to recover a prior pair of flags.
+4. Check cluster health, explicitly approve **Restart Cassandra**, then run **Verify all metrics** again. Environment variables, container recreation or service overrides may affect the effective heap. Compare the runtime readings before your next experiment.
+
+The diagnostic view never saves settings or restarts services. The controller's YCSB heap is separate from the Cassandra heap.
+
 ### Live JMX charts
 
 Open **Monitor → Cassandra JMX by node** after the first paired Load sample. **Follow experiment** shows the newest phase with readings. Choose **Load** while Run is active to review loading, or choose **Run · Baseline** for the measured workload. The node selector shows all nodes together or one node. Each line uses one node's color and its legend shows the latest value. The controller retains the last 120 readings per node and phase for the current trial, including across page reloads. New trials start with empty live charts.
 
 | Chart | Value at each sample |
 | --- | --- |
+| Heap used and committed | Current JVM usage and committed memory in MiB |
+| Initial and maximum heap | Effective JVM sizes in MiB where reported |
+| Heap used (%) | Used heap divided by the JVM maximum |
 | JVM collections | Number of collections during the interval |
 | JVM collection time | Collection time in ms during the interval |
 | Pending compactions | Tasks waiting at sample time |

@@ -304,6 +304,11 @@ async function trendData(id, phase) {
   return trendCache.get(path);
 }
 const hostNames = {
+  heap_used_mib: "Heap used (MiB)",
+  heap_committed_mib: "Committed heap (MiB)",
+  heap_max_mib: "Maximum heap (MiB)",
+  heap_initial_mib: "Initial heap (MiB)",
+  heap_pct: "Heap used (%)",
   cpu_pct: "CPU (%)",
   ram_pct: "RAM (%)",
   ram_used_mib: "RAM used (MiB)",
@@ -323,7 +328,9 @@ const hostNames = {
   gc_ms: "JVM collection time (ms)",
 };
 const counters = ["gc_count", "gc_ms", "compactions", "compacted_mib"];
+const heapKeys = ["heap_used_mib", "heap_committed_mib", "heap_max_mib", "heap_initial_mib", "heap_pct"];
 const jmxKeys = [
+  ...heapKeys,
   "gc_count",
   "gc_ms",
   "pending_compactions",
@@ -385,6 +392,9 @@ function renderLiveJmx() {
   if (!data) {
     panel.removeAttribute("data-run");
     $("jmxPlots").replaceChildren();
+    $("liveDiagnosis").request = null;
+    $("liveDiagnosis").replaceChildren();
+    delete $("liveDiagnosis").dataset.signature;
     return;
   }
   const stages = ["load", "before", "transition", "after"].filter((k) => data.phases[k]);
@@ -426,6 +436,7 @@ function renderLiveJmx() {
     active,
     sources.map((s) => [s.id, s.rows.length, s.rows.at(-1)]),
   ]);
+  liveDiagnosis(active, stamp);
   if (reset || panel.dataset.stamp !== stamp) {
     panel.dataset.stamp = stamp;
     $("jmxPlots").innerHTML = jmxFigures(sources, true);
@@ -622,6 +633,8 @@ async function renderTrends(el, items, phase, host) {
     el.innerHTML =
       html +
       '<p class="mut">Plots show up to 1,200 samples per series. Full samples are available in CSV and Excel.</p>';
+    if (ips.length && items.some((m) => m.engine === "cassandra" && !m.kind))
+      savedDiagnosis(el, items, phase, host);
   } catch (e) {
     if (el.request === token) el.textContent = e.message;
   }

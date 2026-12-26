@@ -7,7 +7,7 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 
 from xlsxwriter import Workbook
 
-from . import metrics, research
+from . import diagnostics, metrics, research
 from .settings import LabError, read_json
 from .workloads import ycsb
 from .workloads.mix import OPERATIONS, PRESETS
@@ -450,6 +450,49 @@ def comparison(book, items, view, heading):
         sheet.insert_chart(start + 16 * (i // 2), 0, chart, {"x_offset": 520 * (i % 2)})
 
 
+def diagnostic_rows(items):
+    for ref, rid, folder, meta in items:
+        for phase, label in (
+            ("load", "Load"),
+            ("before", "Run"),
+            ("transition", "Transition"),
+            ("after", "After"),
+        ):
+            if phase in ("transition", "after") and phase not in meta.get(
+                "result", {}
+            ).get("resources", {}):
+                continue
+            data = diagnostics.saved(folder, phase)
+            for ip, node in data["nodes"].items():
+                for op, report in node["reports"].items():
+                    for signal in report["signals"] or [{}]:
+                        yield [
+                            ref,
+                            rid,
+                            label,
+                            ip,
+                            op,
+                            report["status"],
+                            report["paired"],
+                            report["slow"],
+                            report["p99"],
+                            report["ops"],
+                            *(
+                                signal.get(k)
+                                for k in (
+                                    "name",
+                                    "rule",
+                                    "hits",
+                                    "slow",
+                                    "other",
+                                    "reference",
+                                    "difference",
+                                    "candidate",
+                                )
+                            ),
+                        ]
+
+
 def write_sheets(book, items, view):
     heading = book.add_format(
         {
@@ -506,6 +549,30 @@ def write_sheets(book, items, view):
                 rows,
             )
         )
+    tabs.append(
+        (
+            "Bottleneck evidence",
+            [
+                "Phase",
+                "Node IP",
+                "p99 operation",
+                "Finding",
+                "Paired",
+                "Slow",
+                "Latency median (ms)",
+                "Throughput median (ops/s)",
+                "Signal",
+                "Rule",
+                "Slow hits",
+                "Slow observed",
+                "Reference hits",
+                "Reference observed",
+                "Difference (pp)",
+                "Candidate",
+            ],
+            diagnostic_rows(items),
+        )
+    )
     for title, keys, rows in tabs:
         headers = keys if title == "Repetitions" else ["Run", "Run ID", *keys]
         index = 0
@@ -661,6 +728,11 @@ def size_charts(book, studies, heading):
 
 
 JMX_TITLES = {
+    "heap_used_mib": "Heap used (MiB)",
+    "heap_max_mib": "Maximum heap (MiB)",
+    "heap_initial_mib": "Initial heap (MiB)",
+    "heap_committed_mib": "Committed heap (MiB)",
+    "heap_pct": "Heap used (%)",
     "gc_count": "JVM collections per interval",
     "gc_ms": "JVM collection time per interval (ms)",
     "pending_compactions": "Pending compactions",
@@ -706,7 +778,7 @@ def jmx_charts(book, items, view, heading):
                     source.freeze_panes(1, 2)
                     source.set_column(0, 0, 9)
                     source.set_column(1, 2, 20)
-                    source.set_column(3, 9, 44)
+                    source.set_column(3, 2 + len(metrics.JMX), 44)
                     source.set_row(0, 35)
                     source.write_row(
                         0,

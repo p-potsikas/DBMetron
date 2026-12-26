@@ -1001,6 +1001,7 @@ function nodeButtons(tr, row) {
   button("Info", "info");
   if (row.kind) {
     button("Settings", "settings");
+    button("JVM heap", "heap_read");
     button("Configure JMX", "jmx_plan");
     button("Restore configuration", "jmx_restore");
     if (!row.passed) button("Fix all", "fix");
@@ -1021,6 +1022,7 @@ function openNode(row, action) {
   const kindName = row.kind === "docker" ? "Docker container" : "Ubuntu service";
   let working = false;
   const title = {
+    heap_read: "JVM heap",
     jmx_plan: "Configure JMX",
     jmx_restore: "Restore configuration · JMX",
     fix: "Fix all · Monitoring",
@@ -1076,7 +1078,15 @@ function openNode(row, action) {
     cancel.textContent = "Cancel";
   }
   async function change(operation, params, summary) {
-    const editing = ["save", "apply", "restore", "jmx_apply", "jmx_restore"].includes(operation);
+    const editing = [
+      "save",
+      "apply",
+      "restore",
+      "jmx_apply",
+      "jmx_restore",
+      "heap_apply",
+      "heap_restore",
+    ].includes(operation);
     if (working || !confirm([summary, "Target · " + row.ip, "Continue?"].join("\n\n"))) return;
     lock(true);
     show(
@@ -1411,6 +1421,84 @@ function openNode(row, action) {
       lock(false);
     }
   }
+  async function editHeap(elevated = false) {
+    lock(true);
+    show("Reading heap flags from jvm-server.options…");
+    try {
+      const data = await request("heap_read", { kind: row.kind, elevated });
+      const actual = row.sample;
+      const base = { kind: row.kind, revision: data.revision };
+      content.innerHTML =
+        '<p id="actualHeap" class="mut"></p><label class="check"><input id="heapDefaultsOnly" type="checkbox"/>Use the deployment defaults</label><div class="grid two" id="heapOnlyFields"><label>Initial heap · Xms (MiB)<input type="number" id="heapXms" min="256" max="1048576" required></label><label>Maximum heap · Xmx (MiB)<input type="number" id="heapXmx" min="256" max="1048576" required></label></div><p>Reserve memory for Cassandra off-heap allocations, the OS and file cache. Check the container limit if applicable. Runtime overrides may take precedence.</p>';
+      $("actualHeap").textContent =
+        actual?.heap_max_mib != null
+          ? "Last JMX check · " +
+            fmt(actual.heap_used_mib, 1) +
+            " MiB used · " +
+            fmt(actual.heap_committed_mib, 1) +
+            " MiB committed · " +
+            fmt(actual.heap_max_mib, 1) +
+            " MiB maximum."
+          : "Use Verify all metrics to check the running JVM after restart.";
+      const defaults = $("heapDefaultsOnly"),
+        lo = $("heapXms"),
+        hi = $("heapXmx");
+      defaults.checked = !Object.keys(data.heap).length;
+      lo.value =
+        data.heap.initial ?? Math.round(actual?.heap_initial_mib || actual?.heap_max_mib || 1024);
+      hi.value = data.heap.maximum ?? Math.round(actual?.heap_max_mib || 1024);
+      defaults.onchange = () => ($("heapOnlyFields").hidden = defaults.checked);
+      defaults.onchange();
+      if (data.backups.length) {
+        const select = document.createElement("select"),
+          restore = document.createElement("button");
+        select.setAttribute("aria-label", "Heap backup");
+        for (const id of data.backups)
+          select.add(new Option(new Date(Number(id) / 1e6).toLocaleString() + " · " + id, id));
+        restore.textContent = "Restore heap";
+        restore.onclick = () =>
+          change(
+            "heap_restore",
+            { ...base, backup_id: select.value },
+            "Back up JVM options and restore heap flags from " + select.value + "?",
+          );
+        content.append(select, restore);
+      }
+      sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
+      primary("Save heap", () => {
+        if (!defaults.checked && (!lo.reportValidity() || !hi.reportValidity())) return;
+        const heap = defaults.checked ? {} : { initial: lo.valueAsNumber, maximum: hi.valueAsNumber };
+        if (heap.initial > heap.maximum) return show("Initial heap cannot exceed maximum heap.", true);
+        if (heap.maximum >= actual?.ram_total_mib)
+          return show("Maximum heap must leave room for the rest of the host.", true);
+        if (heap.initial === data.heap.initial && heap.maximum === data.heap.maximum)
+          return show("The heap configuration is unchanged.");
+        change(
+          "heap_apply",
+          { ...base, heap },
+          "Back up JVM options and " +
+            (defaults.checked
+              ? "restore default heap sizes"
+              : "set Xms to " + heap.initial + " MiB and Xmx to " + heap.maximum + " MiB") +
+            "? Restart separately.",
+        );
+      });
+      show(
+        "Only heap flags on this node will change. Restart and verify the effective sizes before the next trial.",
+      );
+    } catch (e) {
+      show(e.message, true);
+      sudo.parentElement.hidden = false;
+      primary("Read heap with sudo", () => editHeap(true));
+    } finally {
+      lock(false);
+    }
+  }
+  if (action === "heap_read") {
+    editHeap();
+    return;
+  }
+
   if (["jmx_plan", "jmx_restore", "fix"].includes(action)) {
     if (action === "fix" && row.missing.length) {
       content.textContent =

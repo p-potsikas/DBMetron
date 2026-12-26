@@ -388,7 +388,9 @@ def load_records(db, nodes, t, path):
                     row.update(
                         phase="load",
                         boundary=0,
-                        elapsed_s=round(time.monotonic() - start, 4),
+                        elapsed_s=round(
+                            time.monotonic() - t.get("_load_origin", start), 4
+                        ),
                         interval_s=row["sec"] - seconds,
                         operations=int(match[2]) - count,
                     )

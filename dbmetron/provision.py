@@ -381,6 +381,8 @@ class Provisioner:
             "restart",
             "jmx_apply",
             "jmx_restore",
+            "heap_apply",
+            "heap_restore",
         ):
             del self.targets[key]
             self.plan = None
@@ -393,6 +395,8 @@ class Provisioner:
             "restart",
             "jmx_apply",
             "jmx_restore",
+            "heap_apply",
+            "heap_restore",
         ):
             row = inspect(node)
             self.register(store, node, row)

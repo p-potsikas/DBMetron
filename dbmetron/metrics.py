@@ -30,6 +30,13 @@ METRICS = (
     "container_cpu_cores",
     "container_ram_mib",
 )
+HEAP = (
+    "heap_used_mib",
+    "heap_committed_mib",
+    "heap_max_mib",
+    "heap_initial_mib",
+    "heap_pct",
+)
 JMX = (
     "gc_count",
     "gc_ms",
@@ -38,6 +45,7 @@ JMX = (
     "compacted_mib",
     "storage_mib",
     "storage_ram_pct",
+    *HEAP,
 )
 LIVE_POINTS = 120
 EXTRA = (
@@ -54,6 +62,7 @@ EXTRA = (
     "gc_ms",
     "compactions",
     "compacted_mib",
+    *HEAP,
 )
 TOTALS = ("gc_count", "gc_ms", "compactions", "compacted_mib")
 COLUMNS = (
@@ -128,6 +137,11 @@ def delta(a, b):
                 row["compacted_mib"] = round((now[k] - prev[k]) / 2**20, 6)
             else:
                 row[k] = now[k] - prev[k]
+    for field in ("heap_used", "heap_committed", "heap_max", "heap_initial"):
+        if field in now and now[field] >= 0:
+            row[field + "_mib"] = round(now[field] / 2**20, 6)
+    if now.get("heap_max", 0) > 0 and now.get("heap_used", -1) >= 0:
+        row["heap_pct"] = round(now["heap_used"] * 100 / now["heap_max"], 6)
     if "storage_bytes" in now:
         row["storage_mib"] = round(now["storage_bytes"] / 2**20, 6)
         row["storage_ram_pct"] = round(
@@ -267,7 +281,7 @@ def keep_jmx(job, row):
     phase = job.jmx.setdefault(row["phase"], dict(origin=start, hosts={}))
     phase["origin"] = min(phase["origin"], start)
     points = phase["hosts"].setdefault(row["node"], deque(maxlen=LIVE_POINTS))
-    points.append([row["elapsed_s"], *(row.get(k) for k in JMX)])
+    points.append(row)
 
 
 def live_jmx(job):
@@ -277,7 +291,13 @@ def live_jmx(job):
         limit=LIVE_POINTS,
         phases={
             phase: {
-                node: [[round(t - data["origin"], 4), *values] for t, *values in points]
+                node: [
+                    [
+                        round(r["elapsed_s"] - data["origin"], 4),
+                        *(r.get(k) for k in JMX),
+                    ]
+                    for r in points
+                ]
                 for node, points in data["hosts"].items()
             }
             for phase, data in job.jmx.items()

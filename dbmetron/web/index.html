@@ -7,6 +7,7 @@
     <link rel="icon" href="/assets/mark.svg" type="image/svg+xml" />
     <script src="/assets/theme.js"></script>
     <link rel="stylesheet" href="/assets/style.css" />
+    <script defer src="/assets/diagnostics.js"></script>
     <script defer src="/assets/study.js"></script>
     <script defer src="/assets/results.js"></script>
     <script defer src="/assets/app.js"></script>
@@ -610,6 +611,11 @@
             <label>Phase<select id="jmxPhase"></select></label>
             <label>Node<select id="jmxNode"></select></label>
           </div>
+          <div class="diagnosticPanel">
+            <h3>Performance and node activity</h3>
+            <div class="diagnoses" id="liveDiagnosis"></div>
+          </div>
+          <h3>JMX readings</h3>
           <p class="mut" id="jmxCaption"></p>
           <div id="jmxPlots" class="lineGrid"></div>
         </section>

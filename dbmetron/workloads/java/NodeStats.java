@@ -1,6 +1,8 @@
 package dbmetron;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryUsage;
+import javax.management.openmbean.CompositeData;
 import java.lang.management.GarbageCollectorMXBean;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -42,6 +44,15 @@ public final class NodeStats {
         }
         return found;
     }
+    private static String heap(MBeanServerConnection connection, ObjectName memory) {
+        try {
+            var usage = MemoryUsage.from((CompositeData) connection.getAttribute(memory, "HeapMemoryUsage"));
+            return usage.getUsed() + " " + usage.getCommitted() + " " + usage.getMax() + " " + usage.getInit();
+        } catch (Exception denied) {
+            return "- - - -";
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (!args[0].matches("system|ycsb|dbmetron_[a-f0-9]{16}")) throw new IllegalArgumentException();
         if (!localOnly()) {
@@ -56,6 +67,7 @@ public final class NodeStats {
             ObjectName service = new ObjectName("org.apache.cassandra.db:type=StorageService");
             Object host = connection.getAttribute(service, "LocalHostId");
             Object version = connection.getAttribute(service, "ReleaseVersion");
+            ObjectName memory = new ObjectName(ManagementFactory.MEMORY_MXBEAN_NAME);
             var gcs = ManagementFactory.getPlatformMXBeans(connection, GarbageCollectorMXBean.class);
             var input = new BufferedReader(new InputStreamReader(System.in));
             while (input.readLine() != null) {
@@ -71,7 +83,8 @@ public final class NodeStats {
                     metric(connection, "type=Compaction,name=CompletedTasks", "Value") + " " +
                     metric(connection, "type=Compaction,name=PendingTasks", "Value") + " " +
                     metric(connection, table + "LiveDiskSpaceUsed", "Count") + " " +
-                    metric(connection, "type=Compaction,name=BytesCompacted", "Count") + " " + host + " " + version);
+                    metric(connection, "type=Compaction,name=BytesCompacted", "Count") + " " + host + " " + version +
+                    " " + heap(connection, memory));
             }
         } catch (SecurityException denied) {
             System.out.println("access-denied");

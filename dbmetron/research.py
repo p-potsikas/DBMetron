@@ -5,7 +5,7 @@ import math
 import statistics
 from collections import defaultdict
 
-from .metrics import EXTRA, TOTALS
+from .metrics import EXTRA, HEAP, TOTALS
 from .settings import LabError, integer
 from .workloads.mix import OPERATIONS
 
@@ -332,6 +332,7 @@ TIMELINE = (
     "gc_ms",
     "compactions",
     "compacted_mib",
+    *HEAP,
 )
 
 
