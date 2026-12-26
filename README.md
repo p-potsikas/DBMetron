@@ -4,9 +4,9 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.14.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.15.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
-[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Dataset size sweep](#automatic-dataset-size-sweep) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Use a dedicated test cluster on a private network. This release expects Cassandra connections without CQL authentication or TLS. The dashboard has no login and listens on the controller's loopback interface. Keep it there and use an SSH tunnel for remote access.
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.14.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.14.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.15.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.15.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.14.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.15.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.14.0_all.deb
+sudo apt install ./dbmetron-installer_0.15.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.14.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.15.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.14.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.15.0.
 
 ```bash
 bash install.sh
@@ -68,7 +68,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.13.0
+### Upgrade from v0.3.0 through v0.14.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -222,6 +222,12 @@ Docker editing requires one identifiable Cassandra container with writable confi
 
 Skip this section for a CQL-only benchmark. Enter each Linux account next to its IP or set a shared SSH username. The same account runs sudo for any approved package installation.
 
+### Additional metrics during Load and Run
+
+The Linux probe reads whole-device disk counters and collects CPU, RAM and network data over SSH. During Cassandra benchmarks, it also attempts to read local JMX on loopback port 7199 using a temporary Java class on each host or inside the managed container. That helper needs Java 17 or newer, `sh`, `base64` and a writable private temporary directory. It exits after each phase session. No permanent service is installed. No JMX port needs to be exposed externally.
+
+If local JMX is restricted, keep the access policy in place. DBMetron leaves unavailable fields blank and identifies missing instrumentation in Results. CQL-only operation still records YCSB metrics. **Verify monitoring** checks Linux counters. The per-table JMX values become available during the benchmark.
+
 ### Establish SSH access
 
 DBMetron needs a running SSH server before it can check a host. If SSH is unavailable, use the Ubuntu host console to install and start it. Skip this step if you already have SSH access.
@@ -322,6 +328,27 @@ Open **Experiment → Benchmark execution mode**. Start with **Time-based** for 
 | **Operation-based** | Requested transaction count, up to 2 billion | Compare elapsed time and resource cost for the same work |
 | **Hybrid** | Operation count or YCSB time limit, whichever comes first | Bound a long count-based test and report which limit ended it |
 | **Throughput sweep** | Timed measurement at every requested rate | Plot achieved throughput, latency and resource consumption against the offered load |
+| **Full Dataset Coverage** | One verified read of every initial key per pass | Measure completion time and consumption for a known volume |
+| **Automatic Dataset Size Sweep** | Repeat the chosen protocol at each listed size | Study scaling under full coverage or fixed duration |
+
+### Automatic Dataset Size Sweep
+
+1. Connect the cluster and enable SSH for per-node measurements. Use a dedicated test cluster with sufficient free disk space on every host.
+2. Select **Experiment → Automatic Dataset Size Sweep**. Start small with `1, 2, 5` GB. The editable default sequence is `1, 5, 10, 25, 50, 100, 250, 500, 1000`. It inserts 1,941 GB of logical field data per repetition across all sizes. Replication, compaction, metadata and retained snapshots can consume additional space.
+3. Choose **Full Dataset Coverage** for a complete read of every initial key. For a fixed observation window with any standard or custom mix, choose **Time-based**. The timed protocol makes no key coverage guarantee.
+4. Set repetitions per setting. Automatic thread selection calibrates on the first size and then holds both counts constant. Manual selection is useful when comparing against a fixed client configuration. The requested throughput applies to Run. Load is uncapped.
+5. Review the entire size list, cluster identity, reset scope and possible restarts. A failure or cancellation stops the series. Each completed run has its own files. Check the original approved keyspaces and the available disk space before confirming.
+6. In **Results**, switch the series or an individual run between **Load** and **Run · Baseline**. Expand the latency, resource, cost and memory sections. Use **Select series → Compare** to match nodes by IP and choose the phase. **Export Excel** includes separate size charts and statistics for both phases.
+
+The size sweep accepts 2–32 distinct, increasing integer sizes of 1–2,000 decimal GB. Each GB represents one million records with ten 100-byte fields. Every trial starts with a fresh benchmark load. The actual live SSTable footprint depends on replication, compression, keys and unflushed data. Use the measured footprint alongside the logical size.
+
+### Full Dataset Coverage
+
+Choose this mode on its own or within a size sweep. The controller sets Workload C, reads all fields and disables warmup. Random access without replacement uses a reproducible seed (default 42). Sequential access visits ascending numeric key IDs. Cassandra partitions those keys independently of their numeric order.
+
+One pass requests every initial key exactly once. Each worker receives distinct tickets. The controller checks the requested count, the number of issued tickets, nonempty successful reads and YCSB status totals. An empty response or failed read invalidates the run. Field contents are outside the scope of the key presence check. Repeated passes start fresh YCSB clients against the same loaded table. Repetitions reload the data. A Cassandra cold start, when selected, occurs once after each load. Operating system caches remain intact.
+
+### Throughput sweep
 
 For a first automatic sweep, select **Throughput sweep**, enter `5000, 10000, 15000` and set **Duration per target** to 60 seconds. With two repetitions the controller runs six fresh loads and six measurements after a single confirmation. The default list runs from 5,000 to 40,000 ops/s in increments of 5,000. Enter 2–64 distinct, increasing integer targets. Thread saturation stops calibration only. The sweep visits every target unless the job fails or is cancelled.
 
@@ -421,9 +448,9 @@ A CQL-only run records the database identities with `ssh_disabled` and makes no 
 
 ## Results
 
-Expand a run to see CPU utilization, RAM utilization and RAM used in MiB over time for each IP. Enable SSH monitoring before collection. Existing archives with timestamped `resources.csv` samples work too. Each phase summary can include operation counts, successful ops/s, error rate and cost per successful operation.
+Open a run and select **Load** or **Run · Baseline** to see CPU utilization, RAM utilization and RAM used in MiB over time for each IP. Enable SSH monitoring before collection. Existing archives with timestamped `resources.csv` samples work too. Each phase summary can include operation counts, successful ops/s, error rate and cost per successful operation.
 
-A series report groups completed baselines by target. **Throughput sweep** plots requested and achieved throughput, per-operation median interval p99, CPU, RAM and network RX/TX by target. Expand **Repetition statistics** to inspect sample counts, means, sample standard deviations and two-sided 95% confidence intervals. Use **Select series** to prepare a comparison or workbook.
+A series report groups completed measurements by phase and the selected target or size. **Throughput sweep** plots requested and achieved throughput, per-operation median interval p99, CPU, RAM and network RX/TX by target. Expand **Repetition statistics** to inspect sample counts, means, sample standard deviations and two-sided 95% confidence intervals. Use **Select series** to prepare a comparison or workbook.
 
 ### Compare experiments
 
@@ -438,7 +465,7 @@ The CPU and RAM timelines align runs at the beginning of the selected phase. Sel
 
 Select one or more finished runs and click **Export Excel**. The controller builds `DBMetron-results.xlsx` locally. The installer adds XlsxWriter on the controller. No additional software is required on the database nodes.
 
-When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. For series, **Repetitions** summarizes the selected completed runs only. **Performance** includes measured duration, stop reason and normalized costs. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
+When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. For size sweeps, **Size N Load** and **Size N Run** contain editable scatter charts against numeric GB values and memory ratios. For series, **Repetitions** summarizes the selected completed runs only. **Performance** includes measured duration, stop reason and normalized costs. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
 
 ### Saved files
 
@@ -489,7 +516,7 @@ PY
 ### How to interpret the measurements
 
 - **Timing.** YCSB reports every five seconds. The collector samples at approximately the same interval and at phase changes. Both CSVs use `elapsed_s` relative to the controller's measurement start. Align samples by time and phase, since the files can have different row counts.
-- **Phases.** In standard runs, startup and optional warmup precede `before`, the main measurement for a fixed cluster. Managed changes add `transition` and optionally `after`. The workload summary excludes startup and warmup. Cold starts go directly to the baseline. A reporting window belongs to the phase active when it arrives. Inspect `boundary=1` for windows that may span a topology change.
+- **Phases.** In standard runs, startup and optional warmup precede `before`, the main measurement for a fixed cluster. Managed changes add `transition` and optionally `after`. Load has a separate summary. The workload summary excludes startup and warmup. Cold starts go directly to the baseline. A reporting window belongs to the phase active when it arrives. Inspect `boundary=1` for windows that may span a topology change.
 - **Latency.** A positive target uses the scheduled start of each operation (`intended`). A target of zero runs without a rate cap and uses the actual start (`observed`). Compare runs with the same latency definition.
 - **Percentiles.** `series.csv` records available latency statistics for each operation in milliseconds, including p90, p99, p99.9, and p99.99. The phase summary reports the median and maximum of interval p99 values. **Neither value is a whole-run p99.** A missing percentile means no value was available for that operation and interval.
 - **Host scope.** CPU and RAM cover the entire host. RX and TX include all traffic on the interface associated with the configured IP. Network rates are in Mbit/s and RAM is in MiB. Resource means are weighted by sample duration.
@@ -587,6 +614,17 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 | Throughput stays below target | Inspect operation errors and controller CPU and network use before attributing the limit to Cassandra. |
 
 ## Development
+
+The controller bundles the [YCSB extension](dbmetron/workloads/java) and a compiled Java 17 JAR. Users need only a Java runtime. To rebuild with JDK 17 from the repository root, set `YCSB_HOME` to the YCSB 0.17.0 directory containing `lib/` and run the following commands.
+
+```bash
+build_dir=$(mktemp -d)
+javac --release 17 -cp "$YCSB_HOME/lib/*" -d "$build_dir" dbmetron/workloads/java/*.java
+jar --create --file dbmetron/workloads/dbmetron.jar -C "$build_dir" .
+javac --release 17 -cp "$build_dir:$YCSB_HOME/lib/*" -d "$build_dir" tests/CoverageTest.java
+java -cp "$build_dir:$YCSB_HOME/lib/*" CoverageTest
+```
+
 
 To build a desktop package from a clean checkout, run `python3 package_installers.py dmg` on macOS with hdiutil, or `python3 package_installers.py deb` on Ubuntu with dpkg-deb. For cross-building both packages on Linux, `python3 package_installers.py both` also needs mkfs.hfsplus from hfsprogs and the hfsplus and dmg commands from libdmg-hfsplus. Output files and SHA-256 checksums go in `downloads/`. The builder excludes credentials, results, virtual environments and downloaded runtimes.
 

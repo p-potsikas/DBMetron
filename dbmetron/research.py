@@ -5,25 +5,64 @@ import math
 import statistics
 from collections import defaultdict
 
+from .metrics import EXTRA, TOTALS
 from .settings import LabError, integer
 from .workloads.mix import OPERATIONS
 
-MODES = ("time", "operations", "hybrid", "sweep")
+MODES = ("time", "operations", "hybrid", "sweep", "coverage", "size_sweep")
 DEFAULT_RATES = list(range(5000, 40001, 5000))
 
 
 def configure(t, data):
     mode = data.get("execution_mode", "time")
     if mode not in MODES:
-        raise LabError(
-            "Choose Time-based, Operation-based, Hybrid or Throughput sweep."
-        )
+        raise LabError("Choose a supported benchmark execution mode.")
     repeats = integer(data.get("repetitions", 1), 1, 30, "Repetitions")
     if t["action"] != "none" and (mode != "time" or repeats != 1):
         raise LabError(
             "Choose a fixed topology for counted, hybrid, swept or repeated experiments."
         )
     t.update(execution_mode=mode, repetitions=repeats)
+    if mode in ("coverage", "size_sweep"):
+        plan = dict(mode=mode, targets=[t["target"]], repetitions=repeats)
+        if mode == "size_sweep":
+            sizes = data.get("dataset_sizes", [1, 5, 10, 25, 50, 100, 250, 500, 1000])
+            if not isinstance(sizes, list) or not 2 <= len(sizes) <= 32:
+                raise LabError("Enter 2 to 32 dataset sizes in GB.")
+            sizes = [integer(n, 1, 2000, "Dataset size (GB)") for n in sizes]
+            if sorted(set(sizes)) != sizes:
+                raise LabError("Dataset sizes must be distinct and ascending.")
+            t.update(dataset_sizes=sizes, gb=sizes[0])
+            plan["dataset_sizes"] = sizes
+        prof = (
+            "coverage" if mode == "coverage" else data.get("size_protocol", "coverage")
+        )
+        if prof not in ("coverage", "time"):
+            raise LabError(
+                "Choose Full Dataset Coverage or Time-based for the size sweep."
+            )
+        t["size_protocol"] = plan["size_protocol"] = prof
+        if prof == "coverage":
+            if t.get("workload") != "C":
+                raise LabError("Full Dataset Coverage requires read-only Workload C.")
+            order = data.get("access_order", "random")
+            if order not in ("random", "sequential"):
+                raise LabError("Choose random or sequential key order.")
+            passes = integer(data.get("dataset_passes", 1), 1, 30, "Dataset passes")
+            seed = integer(
+                data.get("coverage_seed", 42), 0, 2147483647, "Coverage seed"
+            )
+            t.update(
+                access_order=order,
+                coverage_seed=seed,
+                dataset_passes=passes,
+                warmup=0,
+                distribution="uniform",
+                operation_count=passes * t["gb"] * 1000000,
+            )
+            plan.update(access_order=order, dataset_passes=passes, coverage_seed=seed)
+        plan["runs"] = repeats * len(t.get("dataset_sizes", [t["gb"]]))
+        return plan
     if mode in ("operations", "hybrid"):
         t["operation_count"] = integer(
             data.get("operation_count"), 1, 2000000000, "Operations"
@@ -57,10 +96,14 @@ def phase_costs(meta):
         duration = p.get("duration_s")
         if not count or not duration:
             continue
-        if t.get("target"):
+        if phase != "load" and t.get("target"):
             p["target_pct"] = round(100 * p["ops_mean"] / t["target"], 4)
         # YCSB reports failed component calls, not distinct failed composite transactions.
-        if p["errors"] and (t.get("mix") or {}).get("readmodifywrite"):
+        if (
+            phase != "load"
+            and p["errors"]
+            and (t.get("mix") or {}).get("readmodifywrite")
+        ):
             p["error_note"] = (
                 "Failed RMW component calls cannot be mapped to distinct transactions."
             )
@@ -85,10 +128,23 @@ def phase_costs(meta):
         if (
             not names
             or not names.issubset(group)
-            or any(k in result.get("monitor_warnings", {}) for k in names)
+            or any(
+                k
+                in result.get(
+                    "load_warnings" if phase == "load" else "monitor_warnings", {}
+                )
+                for k in names
+            )
         ):
             continue
         rows = [group[k] for k in names]
+        if t.get("gb") and all(r.get("ram_total_mib_mean") for r in rows):
+            total_ram = sum(r["ram_total_mib_mean"] for r in rows)
+            p["dataset_ram_ratio"] = round(t["gb"] * 1e9 / (total_ram * 2**20), 7)
+            if all("storage_mib_end" in r for r in rows):
+                p["storage_ram_ratio"] = round(
+                    sum(r["storage_mib_end"] for r in rows) / total_ram, 7
+                )
         if any(
             abs(r.get("seconds", 0) - duration) > max(1, duration * 0.1) for r in rows
         ):
@@ -148,7 +204,22 @@ MEASURES = (
     "duration_s",
     "operations",
     "target_pct",
-    *[op + "_p99_median_ms" for op in OPERATIONS],
+    "wall_s",
+    "dataset_ram_ratio",
+    "storage_ram_ratio",
+    "verified_records",
+    "coverage_pct",
+    "errors",
+    *[
+        op + "_" + level + "_median_ms"
+        for op in OPERATIONS
+        for level in ("p95", "p99", "p999")
+    ],
+    *[
+        op + "_" + level + "_ms"
+        for op in OPERATIONS
+        for level in ("p95", "p99", "p999")
+    ],
 )
 HOST_MEASURES = (
     "cpu_pct_mean",
@@ -156,6 +227,10 @@ HOST_MEASURES = (
     "ram_used_mib_mean",
     "rx_mbps_mean",
     "tx_mbps_mean",
+    "storage_mib_end",
+    "storage_ram_pct_end",
+    *[name + "_mean" for name in EXTRA if name not in TOTALS],
+    *[name + "_total" for name in TOTALS],
 )
 
 
@@ -189,32 +264,70 @@ def studies(items):
         p = m["result"].get("phases", {}).get("before", {})
         if not p:
             continue
-        target = m["test"]["target"]
-        group = study["points"].setdefault(target, defaultdict(list))
+        test = m["test"]
+        by_size = test.get("execution_mode") == "size_sweep"
+        study["axis"] = "gb" if by_size else "target"
+        x = test["gb"] if by_size else test["target"]
+        group = study["points"].setdefault(x, defaultdict(list))
         study["completed"] += 1
-        for key in MEASURES:
-            if key in p:
-                group[("", key)].append(p[key])
-        group[("", "elapsed_s")].append(m["elapsed_s"])
         hosts = {n["name"]: n["ip"] for n in m.get("nodes", [])}
-        for name, row in m["result"].get("resources", {}).get("before", {}).items():
-            if name in m["result"].get("monitor_warnings", {}):
+        for phase in ("before", "load"):
+            point = m["result"]["phases"].get(phase, {})
+            if not point:
                 continue
-            for key in HOST_MEASURES:
-                if key in row:
-                    group[(hosts.get(name, name), key)].append(row[key])
+            for key in MEASURES:
+                if key in point:
+                    group[(phase, "", key)].append(point[key])
+            if phase == "before":
+                group[(phase, "", "elapsed_s")].append(m["elapsed_s"])
+            warnings = m["result"].get(
+                "load_warnings" if phase == "load" else "monitor_warnings", {}
+            )
+            for name, row in m["result"].get("resources", {}).get(phase, {}).items():
+                if name in warnings:
+                    continue
+                for key in HOST_MEASURES:
+                    if key in row:
+                        group[(phase, hosts.get(name, name), key)].append(row[key])
     for study in series.values():
         points = []
-        for target, group in sorted(study["points"].items()):
-            metrics = defaultdict(dict)
-            for (host, key), values in group.items():
-                metrics[host][key] = describe(values)
-            points.append(dict(target=target, metrics=dict(metrics)))
+        for x, group in sorted(study["points"].items()):
+            metrics = {"load": defaultdict(dict), "before": defaultdict(dict)}
+            for (phase, host, key), values in group.items():
+                metrics[phase][host][key] = describe(values)
+            points.append(
+                dict(
+                    **{study["axis"]: x},
+                    metrics=dict(metrics["before"]),
+                    load=dict(metrics["load"]),
+                )
+            )
         study["points"] = points
     return list(series.values())
 
 
-def trends(path, phase):
+TIMELINE = (
+    "cpu_pct",
+    "ram_pct",
+    "ram_used_mib",
+    "rx_mbps",
+    "tx_mbps",
+    "disk_read_mb_s",
+    "disk_write_mb_s",
+    "disk_iops",
+    "disk_await_ms",
+    "disk_util_pct",
+    "storage_mib",
+    "storage_ram_pct",
+    "pending_compactions",
+    "gc_count",
+    "gc_ms",
+    "compactions",
+    "compacted_mib",
+)
+
+
+def trends(path, phase, extended=False):
     """Read old and new archives on demand. Keep timestamps relative to the selected phase."""
     if not path.is_file() or path.is_symlink():
         return {}
@@ -229,7 +342,7 @@ def trends(path, phase):
                 start = at - float(r["interval_s"])
                 values = [
                     float(r[k]) if r.get(k) else None
-                    for k in ("cpu_pct", "ram_pct", "ram_used_mib")
+                    for k in (TIMELINE if extended else TIMELINE[:3])
                 ]
                 if not all(
                     math.isfinite(v) for v in [at, start, *values] if v is not None
@@ -247,3 +360,33 @@ def trends(path, phase):
             [round(at - (origin if phase else 0), 4), *values] for at, *values in rows
         ]
     return dict(groups)
+
+
+def workload_traces(path, phase):
+    if not path.is_file() or path.is_symlink():
+        return {}
+    series = defaultdict(list)
+    elapsed = 0
+    fields = [
+        "ops",
+        "errors",
+        *[op + "_" + q + "_ms" for op in OPERATIONS for q in ("p95", "p99", "p999")],
+    ]
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            if row.get("phase") != phase:
+                continue
+            try:
+                elapsed += max(0, float(row.get("interval_s") or 0))
+                x = elapsed or float(row.get("elapsed_s") or row["sec"])
+                if not math.isfinite(x):
+                    continue
+                for k in fields:
+                    if row.get(k) and math.isfinite(float(row[k])):
+                        series[k].append([x, float(row[k])])
+            except (TypeError, KeyError, ValueError):
+                continue
+    for k, rows in series.items():
+        if len(rows) > 1200:
+            series[k] = [rows[round(i * (len(rows) - 1) / 1199)] for i in range(1200)]
+    return dict(series)

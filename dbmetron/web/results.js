@@ -115,7 +115,7 @@ function fillFilters() {
     node = $("compareNode");
   const oldPhase = phase.value,
     oldNode = node.value;
-  const phases = ["before", "transition", "after", "observe", "warmup", "startup"].filter((k) =>
+  const phases = ["before", "load", "transition", "after", "observe", "warmup", "startup"].filter((k) =>
     selectedRuns.some((m) => m.result?.phases?.[k] || m.result?.resources?.[k]),
   );
   phase.innerHTML = phases.map((k) => option(k, label[k])).join("");
@@ -169,11 +169,15 @@ function drawComparison() {
       .map((m, i) => {
         const t = m.test || {};
         const details = [
-          t.workload ? mixDescription(t) + " · " + t.distribution : m.kind,
+          t.workload ? mixDescription(t) + " · " + (t.access_order || t.distribution) : m.kind,
           t.gb ? t.gb + " GB" : "",
-          t.threads ? t.threads + " threads" : "",
-          m.measurement?.latency,
-          t.workload ? (Number(t.target) ? t.target + " target ops/s" : "Uncapped") : "",
+          t.threads ? (phase === "load" ? t.load_threads : t.threads) + " threads" : "",
+          phase === "load" ? "Insert · observed" : m.measurement?.latency,
+          t.workload && phase !== "load"
+            ? Number(t.target)
+              ? t.target + " target ops/s"
+              : "Uncapped"
+            : "",
           t.note,
           m.complete ? "" : "Incomplete",
           m.measurement?.host_monitoring === false ? "No SSH metrics" : "",
@@ -193,7 +197,10 @@ function drawComparison() {
       })
       .join("") +
     "</div>";
-  if (new Set(selectedRuns.map((m) => m.measurement?.latency).filter(Boolean)).size > 1)
+  if (
+    phase !== "load" &&
+    new Set(selectedRuns.map((m) => m.measurement?.latency).filter(Boolean)).size > 1
+  )
     html += '<p class="warn">These runs mix intended and observed latency. Compare p99 with care.</p>';
   if (perf.some(Boolean)) {
     html +=
@@ -202,15 +209,17 @@ function drawComparison() {
         "Mean throughput · ops/s",
         perf.map((p) => p?.ops_mean),
       );
-    for (const op of opKeys) {
-      const key = op + "_p99_" + (peak ? "worst" : "median") + "_ms";
-      const values = perf.map((p) => p?.[key]);
-      if (values.some(Number.isFinite))
-        html += bars(
-          operations[op] + " p99 · " + (peak ? "worst" : "median") + " interval · ms",
-          values,
-        );
-    }
+    for (const op of opKeys)
+      for (const [q, title] of Object.entries(levels)) {
+        for (const [suffix, stat] of [
+          [peak ? "_worst_ms" : "_median_ms", peak ? "worst interval" : "median interval"],
+          ["_ms", "overall"],
+        ]) {
+          const values = perf.map((p) => p?.[op + "_" + q + suffix]);
+          if (values.some(Number.isFinite))
+            html += bars(operations[op] + " " + title + " · " + stat + " · ms", values);
+        }
+      }
     html += "</div>";
     if (perf.some((p) => p?.errors))
       html += '<p class="warn">At least one run reported errors. Review its phase summary.</p>';
@@ -232,8 +241,10 @@ function drawComparison() {
     ip,
     samples: selectedRuns.map((m, i) => m.result?.resources?.[phase]?.[maps[i].get(ip)]),
   }));
-  const columns = hostMetrics.slice(0, 5);
-  const suffix = peak ? "_peak" : "_mean";
+  const columns = Object.entries(hostNames).filter(([k]) =>
+    groups.some((g) => g.samples.some((r) => r?.[hostStat(k, peak)] != null)),
+  );
+
   html +=
     '<h3 class="groupTitle">Resources by node · ' + (peak ? "peak" : "time-weighted mean") + "</h3>";
   if (!groups.some((g) => g.samples.some(Boolean)))
@@ -241,9 +252,9 @@ function drawComparison() {
       "<p>No host samples for this selection. Enable SSH monitoring before running an experiment to collect node metrics.</p>";
   else {
     const scales = columns.map(([key]) =>
-      key.endsWith("_pct")
+      ["cpu_pct", "ram_pct", "disk_util_pct"].includes(key)
         ? 100
-        : Math.max(0, ...groups.flatMap((g) => g.samples.map((s) => s?.[key + suffix] ?? 0))),
+        : Math.max(0, ...groups.flatMap((g) => g.samples.map((s) => s?.[hostStat(key, peak)] ?? 0))),
     );
     for (const { ip, samples } of groups) {
       const names = [...new Set(maps.map((m) => m.get(ip)).filter((n) => n && n !== ip))];
@@ -255,7 +266,7 @@ function drawComparison() {
             .map(([key, title], idx) =>
               bars(
                 title,
-                samples.map((s) => s?.[key + suffix]),
+                samples.map((s) => s?.[hostStat(key, peak)]),
                 scales[idx],
               ),
             )
@@ -267,5 +278,5 @@ function drawComparison() {
   }
   $("comparisonBody").innerHTML =
     html +
-    '<p class="mut">A dash means no measurement. Each chart starts at zero. Host percentages use a 0–100 scale. RX and TX include all traffic on the monitored interface.</p>';
+    '<p class="mut">A dash means no measurement. Each chart starts at zero. CPU, RAM and disk utilization use a 0–100 scale. GC and compaction counters are totals. Storage uses the final or peak reading. RX and TX include all traffic on the monitored interface.</p>';
 }

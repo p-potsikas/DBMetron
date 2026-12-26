@@ -60,18 +60,100 @@ def transition(store, nodes, peer, cluster, test, result):
     JOB.say(f"Topology change completed in {duration:.1f} s")
 
 
-def measure(store, nodes, peer, t, meta, out):
+def instrumentation(nodes, t, db):
+    if db.key != "cassandra":
+        return nodes
+    return [dict(n, _benchmark_keyspace=t.get("keyspace") or "ycsb") for n in nodes]
+
+
+def save_series(out, meta):
+    with (out / "series.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=ycsb.COLUMNS)
+        writer.writeheader()
+        writer.writerows(
+            dict(run_id=meta["id"], engine=meta.get("engine", ""), **row)
+            for row in JOB.series
+        )
+    write_json(out / "run.json", meta)
+
+
+def instrumentation_notes(meta):
+    if not meta.get("measurement", {}).get("host_monitoring"):
+        return
+    notes = []
+    result = meta["result"]
+    for phase, label in (("load", "Load"), ("before", "Run")):
+        for host, row in result.get("resources", {}).get(phase, {}).items():
+            missing = []
+            for key, metric in (
+                ("disk_iops_mean", "disk I/O"),
+                ("gc_ms_total", "JVM GC"),
+                ("storage_mib_end", "live SSTables"),
+                ("compactions_total", "compactions"),
+            ):
+                if key not in row:
+                    missing.append(metric)
+            if missing:
+                notes.append(
+                    f"{label} · {host} · Unavailable measurements include {', '.join(missing)}. Check block device visibility and local JMX access."
+                )
+    result["instrumentation_notes"] = notes
+
+
+def measure_load(db, nodes, t, meta, out):
+    origin = time.monotonic()
+    meta["measurement_start_utc"] = utc()
+    meta["events"].append(dict(phase="load", elapsed_s=0))
+    participants = nodes if meta["measurement"]["host_monitoring"] else []
+    monitor = Monitor(
+        instrumentation(participants, t, db),
+        db.container,
+        out / "resources.csv",
+        origin,
+        meta["id"],
+        db.key,
+        initial_phase="load",
+    )
+    started = time.monotonic()
+    load = None
+    try:
+        load = ycsb.load(db, nodes, t, out / "load.log")
+    finally:
+        wall = time.monotonic() - started
+        result = meta["result"]
+        result["resources"] = monitor.close()
+        result["load_warnings"] = monitor.warnings
+        for n in participants:
+            name = n["name"]
+            if name not in result["resources"].get("load", {}):
+                result["load_warnings"].setdefault(
+                    name, "No samples during data loading."
+                )
+        for row in JOB.series:
+            if row["phase"] == "load":
+                row["elapsed_s"] = round(row["elapsed_s"] + started - origin, 4)
+        result["phases"] = ycsb.summarize(JOB.series)
+        if isinstance(load, dict):
+            result["phases"].setdefault("load", {}).update(load, wall_s=round(wall, 4))
+        instrumentation_notes(meta)
+        research.phase_costs(meta)
+        save_series(out, meta)
+    return origin
+
+
+def measure(store, nodes, peer, t, meta, out, origin=None):
     db = store.db
     result = meta["result"]
     participants = nodes + ([peer] if t["action"] == "add" else [])
-    origin = time.monotonic()
-    meta["measurement_start_utc"] = utc()
+    if origin is None:
+        origin = time.monotonic()
+        meta["measurement_start_utc"] = utc()
     JOB.phase = "before" if t.get("cold_start") else "startup"
     if not meta["measurement"]["host_monitoring"]:
         participants = []
         JOB.say("SSH monitoring is off. Only YCSB metrics will be recorded.")
     monitor = Monitor(
-        participants,
+        instrumentation(participants, t, db),
         db.container,
         out / "resources.csv",
         origin,
@@ -80,10 +162,16 @@ def measure(store, nodes, peer, t, meta, out):
         **({"initial_phase": "before"} if t.get("cold_start") else {}),
     )
     traffic = None
-    counted = t.get("execution_mode") in ("operations", "hybrid")
+    counted = t.get("size_protocol") == "coverage" or t.get("execution_mode") in (
+        "operations",
+        "hybrid",
+    )
     totals = None
 
+    phase_times = {}
+
     def phase(name):
+        phase_times[name] = time.monotonic()
         JOB.phase = name
         monitor.switch(name)
         meta["events"].append(
@@ -153,18 +241,26 @@ def measure(store, nodes, peer, t, meta, out):
                     )
             traffic.alive()
     finally:
+        finished = time.monotonic()
         JOB.phase = "finish"
         meta["events"].append(
             {"phase": "finish", "elapsed_s": round(time.monotonic() - origin, 4)}
         )
-        result["resources"] = monitor.close()
+        result.setdefault("resources", {}).update(monitor.close())
         if traffic:
             traffic.close()
+        prior = result.get("phases", {}).get("load")
         result["phases"] = ycsb.summarize(JOB.series)
+        if prior:
+            result["phases"]["load"] = prior
         if totals:
             result["phases"]["before"].update(totals)
         elif not counted and "before" in result["phases"]:
             result["phases"]["before"]["stop_reason"] = "time"
+        if "before" in result["phases"] and "before" in phase_times:
+            result["phases"]["before"]["wall_s"] = round(
+                phase_times.get("transition", finished) - phase_times["before"], 4
+            )
         result["monitor_warnings"] = monitor.warnings
         for n in participants:
             name = n["name"]
@@ -176,14 +272,9 @@ def measure(store, nodes, peer, t, meta, out):
                     "No host sample was recorded during the baseline measurement."
                 )
                 JOB.say(f"{name} • {monitor.warnings[name]}")
+        instrumentation_notes(meta)
         research.phase_costs(meta)
-        with (out / "series.csv").open("w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=ycsb.COLUMNS)
-            writer.writeheader()
-            writer.writerows(
-                dict(run_id=meta["id"], engine=db.key, **row) for row in JOB.series
-            )
-        write_json(out / "run.json", meta)
+        save_series(out, meta)
     if not result["phases"].get("before"):
         raise LabError("No baseline measurement was recorded.")
 
@@ -258,7 +349,8 @@ def run(store, t, passwords=None):
     """Keep the original reset consent and only reuse datasets owned by this series."""
     targets = t.get("sweep_rates", [t["target"]])
     repeats = t.get("repetitions", 1)
-    total = len(targets) * repeats
+    sizes = t.get("dataset_sizes", [t.get("gb")])
+    total = len(targets) * repeats * len(sizes)
     if total == 1:
         return run_one(store, t, passwords)
     sid = secrets.token_hex(8)
@@ -266,11 +358,13 @@ def run(store, t, passwords=None):
     password_map = passwords or {}
     previous = None
     try:
-        for index, target in enumerate(
-            rate for rate in targets for _ in range(repeats)
+        for index, (size, target) in enumerate(
+            (size, rate) for size in sizes for rate in targets for _ in range(repeats)
         ):
             JOB.checkpoint()
-            child = dict(t, target=target)
+            child = dict(t, target=target, gb=size)
+            if child.get("size_protocol") == "coverage":
+                child["operation_count"] = size * 1000000 * child["dataset_passes"]
             if previous is not None:
                 child.pop("calibration", None)
                 child.update(
@@ -289,6 +383,7 @@ def run(store, t, passwords=None):
                     )
             batch = dict(
                 id=sid,
+                gb=size,
                 index=index + 1,
                 total=total,
                 repetition=index % repeats + 1,
@@ -309,7 +404,7 @@ def run(store, t, passwords=None):
                 ) = None
                 JOB.output = []
             JOB.say(
-                f"Run {index + 1}/{total} · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"
+                f"Run {index + 1}/{total} · {size} GB · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"
             )
             run_one(store, child, password_map.copy())
             previous = child
@@ -352,7 +447,17 @@ def run_one(store, t, passwords=None):
             "interval_s": INTERVAL,
             "latency": "intended" if t["target"] else "observed",
             "window_assignment": "phase_at_report",
-            "percentile_summary": "median_and_max_of_interval_p99",
+            "load_latency": "observed",
+            "percentile_summary": "interval_median_and_max_with_final_ycsb_percentiles_when_available",
+            "disk_scope": "host_whole_leaf_devices" if monitoring else None,
+            "storage_scope": "live_usertable_sstables" if monitoring else None,
+            "gc_scope": "cassandra_jvm" if monitoring else None,
+            "compaction_scope": "cassandra_node" if monitoring else None,
+            "coverage_algorithm": "ordered_ids_v1"
+            if t.get("access_order") == "sequential"
+            else "cycle_walk_v1"
+            if t.get("dataset_passes")
+            else None,
             "host_monitoring": monitoring,
             "network_scope": "host_interface" if monitoring else None,
             "cpu_ram_scope": ("host_and_optional_cgroup_v2" if db.container else "host")
@@ -394,6 +499,7 @@ def run_one(store, t, passwords=None):
         if "operation_count" in t and t["threads"] > t["operation_count"]:
             t["threads"] = t["operation_count"]
             JOB.say("Using one worker per requested operation for this short run.")
+        origin = None
         if plan(store, t)["load"]:
             JOB.phase = "load"
             store.update(dataset=None)
@@ -408,7 +514,10 @@ def run_one(store, t, passwords=None):
             if "reset" in t and store.mode == "ip":
                 fresh.remember(store, nodes, t["keyspace"])
             JOB.checkpoint()
-            ycsb.load(db, nodes, t, out / "load.log")
+            if db.key == "cassandra":
+                origin = measure_load(db, nodes, t, meta, out)
+            else:
+                ycsb.load(db, nodes, t, out / "load.log")
             db.loaded(nodes)
             store.update(dataset=dataset(db, t))
         else:
@@ -421,7 +530,7 @@ def run_one(store, t, passwords=None):
             db.preflight(nodes, t, db.status(nodes[0]))
             for n in nodes:
                 db.tune(n, cfg["cluster"])
-        measure(store, nodes, peer, t, meta, out)
+        measure(store, nodes, peer, t, meta, out, origin)
         JOB.phase = "settle"
         JOB.step("Final checks", 99, 99)
         if peer:

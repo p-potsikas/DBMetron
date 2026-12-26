@@ -297,10 +297,13 @@ def create_app(root=DATA):
         data = body()
         if s.db.key == "cassandra":
             t = s.test({**data, "reload": True})
+            execution = research.configure(t, data)
             return jsonify(
-                **experiment.plan(s, t),
+                **experiment.plan(
+                    s, dict(t, gb=max(t.get("dataset_sizes", [t["gb"]])))
+                ),
                 reset=fresh.review(s),
-                execution=research.configure(t, data),
+                execution=execution,
             )
         return jsonify(experiment.plan(s, s.test(data)))
 
@@ -331,7 +334,7 @@ def create_app(root=DATA):
                 execution = research.configure(t, b)
                 if execution["runs"] > 1 and b.get("confirm_series") != execution:
                     raise LabError(
-                        "Confirm the exact rate list and number of fresh loads for this series."
+                        "Confirm the exact sweep settings and number of fresh loads for this series."
                     )
                 t["thread_mode"] = b.get("thread_mode", "automatic")
                 if t["thread_mode"] == "automatic":
@@ -441,7 +444,14 @@ def create_app(root=DATA):
             or path.is_symlink()
         ):
             abort(404)
-        return jsonify(research.trends(path, request.args.get("phase", "")))
+        phase = request.args.get("phase", "")
+        if request.args.get("detail") == "all":
+            return jsonify(
+                hosts=research.trends(path, phase, True),
+                fields=research.TIMELINE,
+                workload=research.workload_traces(path.with_name("series.csv"), phase),
+            )
+        return jsonify(research.trends(path, phase))
 
     @app.post("/api/runs/export")
     def excel():

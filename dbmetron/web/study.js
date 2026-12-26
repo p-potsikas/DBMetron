@@ -5,8 +5,16 @@ const modeNames = {
   operations: "Operation-based",
   hybrid: "Hybrid",
   sweep: "Throughput sweep",
+  coverage: "Full Dataset Coverage",
+  size_sweep: "Automatic Dataset Size Sweep",
 };
 const costNames = {
+  coverage_pct: "Dataset coverage (%)",
+  verified_records: "Verified operations",
+  dataset_ram_ratio: "Logical dataset / cluster RAM",
+  storage_ram_ratio: "Live SSTables / cluster RAM",
+  wall_s: "Phase wall time (s)",
+  errors: "Failed calls",
   operations: "Completed operations",
   duration_s: "Measurement (s)",
   successful_operations: "Successful operations",
@@ -26,19 +34,61 @@ function executionData() {
     data.sweep_rates = $("sweepRates")
       .value.split(",")
       .map((n) => Number(n.trim()));
+  if (execution_mode === "size_sweep") {
+    data.dataset_sizes = $("datasetSizes")
+      .value.split(",")
+      .map((n) => Number(n.trim()));
+    data.size_protocol = $("sizeProtocol").value;
+  }
+  if (execution_mode === "coverage" || data.size_protocol === "coverage") {
+    data.access_order = $("accessOrder").value;
+    data.dataset_passes = Number($("datasetPasses").value);
+    data.coverage_seed = Number($("coverageSeed").value);
+  }
   return data;
 }
 function executionControls() {
   const { execution_mode: mode, repetitions, operation_count, sweep_rates } = executionData();
+  const { dataset_passes, dataset_sizes } = executionData(),
+    full = dataset_passes != null;
+  $("sizeSettings").hidden = !dataset_sizes;
+  $("coverageSettings").hidden = $("coverageNote").hidden = !full;
+  $("coverageSeed").disabled = $("accessOrder").value === "sequential";
+  $("gb").parentElement.hidden = !!dataset_sizes;
+  $("warmup").parentElement.hidden = full;
+  const w = $("workload"),
+    dist = $("distribution");
+  if (full && !w.disabled) {
+    w.dataset.restore = w.value;
+    dist.dataset.restore = dist.value;
+    w.value = "C";
+    dist.value = "uniform";
+    workloadInfo();
+  } else if (!full && w.disabled && w.dataset.restore) {
+    w.value = w.dataset.restore;
+    dist.value = dist.dataset.restore;
+    workloadInfo();
+  }
+  w.disabled = dist.disabled = full;
+  dist.parentElement.hidden = full;
   const counted = operation_count != null;
   $("opsField").hidden = !counted;
   $("ratesField").hidden = !sweep_rates;
   $("target").parentElement.hidden = !!sweep_rates;
-  $("before").parentElement.hidden = mode === "operations";
+  $("before").parentElement.hidden = mode === "operations" || full;
   $("before").parentElement.firstChild.textContent =
     mode === "hybrid" ? "Time limit (s)" : mode === "sweep" ? "Duration per target (s)" : windowLabel();
-  const runs = repetitions * (sweep_rates?.length || 1);
+  const runs = repetitions * (dataset_sizes?.length || sweep_rates?.length || 1);
+  const gb = (dataset_sizes || [Number($("gb").value)]).reduce((a, b) => a + b, 0) * repetitions;
+  const amount =
+    fmt(gb, 0) +
+    " GB of logical inserts" +
+    (full ? " · " + fmt(gb * dataset_passes * 1000000, 0) + " measured reads" : "") +
+    ". ";
   const info = {
+    coverage: amount + "Verify all keys on every pass.",
+    size_sweep:
+      amount + "Sizes run in ascending order. Allow space for replicas, snapshots and compaction.",
     time: "Measure for the configured duration.",
     operations: "Finish the requested number of operations. Warmup runs separately.",
     hybrid: "Stop at the operation count or time limit, whichever comes first. Warmup runs separately.",
@@ -52,9 +102,11 @@ function executionControls() {
     " fresh load" +
     (runs === 1 ? "" : "s") +
     (runs > 1 ? " · Automatic threads are calibrated once and reused across the series." : "");
-  $("limitInfo").textContent = counted
-    ? "Only measured operations count toward the limit. The YCSB process may take additional time to shut down."
-    : "Each timed phase ends at the first YCSB report covering the requested duration.";
+  $("limitInfo").textContent = full
+    ? "Coverage is verified after each pass. Additional passes restart the YCSB client and reuse the loaded data."
+    : counted
+      ? "Only measured operations count toward the limit. The YCSB process may take additional time to shut down."
+      : "Each timed phase ends at the first YCSB report covering the requested duration.";
 }
 function windowLabel() {
   return mode === "ip" ? "Measurement duration (s)" : "Baseline duration (s)";
@@ -62,16 +114,27 @@ function windowLabel() {
 function executionSummary(plan, t, cold) {
   const limits = [];
   if (t.operation_count) limits.push(fmt(t.operation_count, 0) + " operations");
-  if (plan.mode !== "operations") limits.push(t.before + " s");
+  if (plan.dataset_passes)
+    limits.push(
+      plan.dataset_passes + " pass(es), " + plan.access_order + " order, seed " + plan.coverage_seed,
+    );
+  else if (plan.mode !== "operations") limits.push(t.before + " s");
   let info =
     modeNames[plan.mode] +
     " · " +
     limits.join(" or ") +
     " per run · " +
     plan.repetitions +
-    " repetition(s) per target.\n" +
+    " repetition(s) per setting.\n" +
     "Target ops/s · " +
     plan.targets.map((n) => n || "Unlimited").join(", ");
+  if (plan.dataset_sizes)
+    info +=
+      "\nDataset sizes (GB) · " +
+      plan.dataset_sizes.join(", ") +
+      "\nTotal logical inserts · " +
+      fmt(plan.dataset_sizes.reduce((a, b) => a + b, 0) * plan.repetitions, 0) +
+      " GB. Check free disk space and snapshots.";
   if (plan.runs > 1)
     info +=
       "\n" +
@@ -97,6 +160,7 @@ function batchProgress() {
     '%</strong></div><progress aria-label="Series progress" max="100" value="' +
     pct +
     '"></progress><p>Target · ' +
+    (b.gb ? fmt(b.gb, 0) + " GB · " : "") +
     (b.target ? fmt(b.target, 0) + " ops/s" : "Unlimited") +
     " · Repetition " +
     b.repetition +
@@ -119,18 +183,18 @@ function runResearch(m) {
     (t.operation_count ? " · " + fmt(t.operation_count, 0) + " operation limit" : "") +
     (p?.stop_reason ? " · Stopped by " + esc(p.stop_reason) + " limit" : "") +
     "</p>";
-  if (p?.operations == null) return html;
-  html +=
-    '<div class="statStrip">' +
-    Object.entries(costNames)
-      .filter(([k]) => p[k] != null)
-      .map(([k, name]) => "<div><span>" + name + "</span><strong>" + fmt(p[k], 4) + "</strong></div>")
-      .join("") +
-    "</div>";
-  if (p.error_note) html += '<p class="warn">' + esc(p.error_note) + "</p>";
-  if (p.cpu_s_per_million == null || p.bytes_per_op == null)
+  if (t.dataset_passes)
     html +=
-      '<p class="mut">Normalized resource costs need complete phase samples from all hosts and a known successful operation count.</p>';
+      "<p>" +
+      fmt(t.dataset_passes, 0) +
+      " pass(es) · " +
+      esc(t.access_order) +
+      " order · Seed " +
+      fmt(t.coverage_seed, 0) +
+      "</p>";
+  for (const [node, msg] of Object.entries(m.result?.load_warnings || {}))
+    html += '<p class="warn">Load · ' + esc(node) + " · " + esc(msg) + "</p>";
+  for (const msg of m.result?.instrumentation_notes || []) html += '<p class="mut">' + esc(msg) + "</p>";
   return html;
 }
 
@@ -218,7 +282,9 @@ function lineFigure(title, series, xLabel, fixed = 0) {
 }
 const trendCache = new Map();
 async function trendData(id, phase) {
-  const path = "/api/runs/" + encodeURIComponent(id) + "/trends?phase=" + encodeURIComponent(phase);
+  const path =
+    "/api/runs/" + encodeURIComponent(id) + "/trends?phase=" + encodeURIComponent(phase) + "&detail=all";
+  if (id === job.run_id) trendCache.delete(path);
   if (!trendCache.has(path)) {
     if (trendCache.size >= 24) trendCache.delete(trendCache.keys().next().value);
     trendCache.set(
@@ -236,109 +302,313 @@ async function trendData(id, phase) {
   }
   return trendCache.get(path);
 }
+const hostNames = {
+  cpu_pct: "CPU (%)",
+  ram_pct: "RAM (%)",
+  ram_used_mib: "RAM used (MiB)",
+  rx_mbps: "Network RX (Mbit/s)",
+  tx_mbps: "Network TX (Mbit/s)",
+  disk_read_mb_s: "Disk read (MB/s)",
+  disk_write_mb_s: "Disk write (MB/s)",
+  disk_iops: "Disk IOPS",
+  disk_await_ms: "Disk latency · await (ms)",
+  disk_util_pct: "Busiest disk (%)",
+  storage_mib: "Live SSTables (MiB)",
+  storage_ram_pct: "Live SSTables / RAM (%)",
+  pending_compactions: "Pending compactions",
+  compactions: "Completed compaction tasks",
+  compacted_mib: "Compacted (MiB)",
+  gc_count: "JVM collections",
+  gc_ms: "JVM collection time (ms)",
+};
+const counters = ["gc_count", "gc_ms", "compactions", "compacted_mib"];
+const levels = { p95: "p95", p99: "p99", p999: "p99.9" };
+function hostStat(key, peak = false) {
+  if (counters.includes(key)) return key + "_total";
+  if (["storage_mib", "storage_ram_pct"].includes(key) && !peak) return key + "_end";
+  return key + (peak ? "_peak" : "_mean");
+}
+function metricNames() {
+  const names = {
+    ...costNames,
+    ops_mean: "Throughput (ops/s)",
+    elapsed_s: "Total execution time (s)",
+    ram_total_mib_mean: "Host RAM (MiB)",
+  };
+  for (const [k, name] of Object.entries(hostNames)) {
+    names[k + "_mean"] = name + " · mean";
+    names[hostStat(k)] = name;
+  }
+  for (const op of opKeys)
+    for (const [q, title] of Object.entries(levels)) {
+      names[op + "_" + q + "_median_ms"] = operations[op] + " · median interval " + title + " (ms)";
+      names[op + "_" + q + "_ms"] = operations[op] + " · overall " + title + " (ms)";
+    }
+  return names;
+}
+function chartGroup(title, body, expanded = false) {
+  return !body
+    ? ""
+    : '<details class="traceGroup" ' +
+        (expanded ? "open" : "") +
+        "><summary>" +
+        esc(title) +
+        '</summary><div class="lineGrid">' +
+        body +
+        "</div></details>";
+}
+function choosePhase(el, phases, draw) {
+  el.innerHTML =
+    '<div class="phaseTabs">' +
+    phases
+      .map((k) => '<button type="button" data-phase="' + esc(k) + '">' + esc(label[k]) + "</button>")
+      .join("") +
+    '</div><div class="phaseContent"></div>';
+  const buttons = el.querySelectorAll("button");
+  for (const button of buttons)
+    button.onclick = () => {
+      for (const b of buttons) b.setAttribute("aria-pressed", b === button ? "true" : "false");
+      draw(el.querySelector(".phaseContent"), button.dataset.phase);
+    };
+  if (buttons.length) buttons[0].click();
+}
+function runPanels(el, m) {
+  const phases = ["before", "load", "transition", "after", "observe", "warmup", "startup"].filter(
+    (k) => m.result?.phases?.[k] || m.result?.resources?.[k],
+  );
+  choosePhase(el, phases, (section, phase) => {
+    const p = m.result?.phases?.[phase],
+      group = m.result?.resources?.[phase] || {};
+    let html = "";
+    if (p) {
+      html =
+        '<div class="statStrip">' +
+        Object.entries(costNames)
+          .filter(([k]) => p[k] != null)
+          .map(
+            ([k, name]) =>
+              "<div><span>" + esc(name) + "</span><strong>" + fmt(p[k], 5) + "</strong></div>",
+          )
+          .join("") +
+        "</div>";
+      const rows = [];
+      for (const op of opKeys)
+        for (const [q, name] of Object.entries(levels)) {
+          const key = op + "_" + q;
+          if (p[key + "_ms"] != null || p[key + "_median_ms"] != null)
+            rows.push([
+              operations[op],
+              name,
+              fmt(p[key + "_ms"], 5),
+              fmt(p[key + "_median_ms"], 5),
+              fmt(p[key + "_worst_ms"], 5),
+            ]);
+        }
+      if (rows.length)
+        html += table(
+          ["Operation", "Latency", "Overall (ms)", "Median interval (ms)", "Worst interval (ms)"],
+          rows,
+        );
+      if (p.error_note) html += '<p class="warn">' + esc(p.error_note) + "</p>";
+      if (p.cpu_s_per_million == null || p.bytes_per_op == null)
+        html +=
+          '<p class="mut">Normalized costs require complete phase samples from all nodes and a verified successful operation count.</p>';
+    }
+    const metrics = [];
+    for (const [node, row] of Object.entries(group)) {
+      for (const [k, name] of Object.entries(hostNames)) {
+        const stat = hostStat(k);
+        if (row[stat] != null)
+          metrics.push([
+            node,
+            name,
+            stat.endsWith("_end") ? "End" : stat.endsWith("_total") ? "Total" : "Mean",
+            fmt(row[stat], 5),
+          ]);
+      }
+    }
+    if (metrics.length)
+      html +=
+        '<details class="traceGroup"><summary>Resource measurements by node</summary>' +
+        table(["Node", "Metric", "Statistic", "Value"], metrics) +
+        "</details>";
+    section.innerHTML = html + '<div class="tracePlots"></div>';
+    renderTrends(section.querySelector(".tracePlots"), [m], phase, "");
+  });
+}
 async function renderTrends(el, items, phase, host) {
   const token = Symbol();
   el.request = token;
-  el.innerHTML = '<p class="mut">Reading CPU and RAM samples…</p>';
+  el.innerHTML = '<p class="mut">Reading saved samples…</p>';
   try {
     const data = await Promise.all(items.map((m) => trendData(m.id, phase)));
     if (el.request !== token) return;
-    const ips = host ? [host] : [...new Set(data.flatMap((d) => Object.keys(d)))];
-    let html = "";
+    const ips = host ? [host] : [...new Set(data.flatMap((d) => Object.keys(d.hosts)))];
+    const axis = "Seconds from phase start";
+    const curves = (get, name) =>
+      data.map((d, i) => ({
+        name: items.length === 1 ? name : "R" + (i + 1),
+        color: chartColor(i),
+        values: get(d) || [],
+      }));
+    let html = "",
+      latency = "";
+    const ycsb = (title, key) =>
+      lineFigure(
+        title,
+        curves((d) => d.workload[key], label[phase]),
+        axis,
+      );
+    html += chartGroup(
+      "Workload over time",
+      ycsb("Throughput (ops/s)", "ops") + ycsb("Errors per interval", "errors"),
+      true,
+    );
+    for (const op of opKeys)
+      for (const [q, name] of Object.entries(levels))
+        latency += ycsb(operations[op] + " " + name + " (ms)", op + "_" + q + "_ms");
+    html += chartGroup("Latency by operation", latency);
     for (const ip of ips) {
-      const series = (index) =>
-        data.map((d, i) => ({
-          name: items.length === 1 ? ip : "R" + (i + 1),
-          color: chartColor(i),
-          values: (d[ip] || []).map((row) => [row[0], row[index]]),
-        }));
-      const axis = phase ? "Seconds from phase start" : "Measurement timeline (s)";
-      const charts =
-        lineFigure("CPU utilization (%)", series(1), axis, 100) +
-        lineFigure("RAM utilization (%)", series(2), axis, 100) +
-        lineFigure("RAM used (MiB)", series(3), axis);
-      if (charts)
-        html +=
-          '<h3 class="groupTitle">' +
-          esc(ip) +
-          ' · CPU and RAM over time</h3><div class="lineGrid">' +
-          charts +
-          "</div>";
+      let main = "",
+        extra = "";
+      for (const [key, title] of Object.entries(hostNames)) {
+        const plot = lineFigure(
+          title + (counters.includes(key) ? " per interval" : ""),
+          curves((d) => d.hosts[ip]?.map((row) => [row[0], row[1 + d.fields.indexOf(key)]]), ip),
+          axis,
+          ["cpu_pct", "ram_pct", "disk_util_pct"].includes(key) ? 100 : 0,
+        );
+        if (["cpu_pct", "ram_pct", "ram_used_mib"].includes(key)) main += plot;
+        else extra += plot;
+      }
+      html += chartGroup(ip + " · CPU and RAM over time", main, true);
+      html += chartGroup(ip + " · Network, disk, storage, compaction and JVM", extra);
     }
-    el.innerHTML = html
-      ? html +
-        '<p class="mut">Up to 1,200 samples per host are displayed. Full readings are available in Excel and resources.csv.</p>'
-      : '<p class="mut">No time series for this selection. Host charts require saved SSH samples.</p>';
+    if (!ips.length || !data.some((d) => Object.keys(d.hosts).length))
+      html +=
+        '<p class="mut">No host samples for this phase. Enable SSH monitoring before collection.</p>';
+    el.innerHTML =
+      html +
+      '<p class="mut">Plots show up to 1,200 samples per series. Full samples are available in CSV and Excel.</p>';
   } catch (e) {
     if (el.request === token) el.textContent = e.message;
   }
+}
+function seriesGraphs(el, m, phase) {
+  const study = m.study,
+    bySize = study.axis === "gb",
+    names = metricNames();
+  const rows = [],
+    hosts = new Set(),
+    points = study.points.map((p) => ({
+      x: p[study.axis],
+      stats: phase === "load" ? p.load : p.metrics,
+    }));
+  for (const point of points)
+    for (const [ip, group] of Object.entries(point.stats)) {
+      if (ip) hosts.add(ip);
+      for (const [key, s] of Object.entries(group))
+        rows.push([
+          fmt(point.x, 0),
+          ip || "Workload",
+          names[key] || key,
+          s.n,
+          fmt(s.mean, 5),
+          fmt(s.sd, 5),
+          fmt(s.low, 5),
+          fmt(s.high, 5),
+        ]);
+    }
+  const axis = bySize ? "Dataset size (GB)" : "Target ops/s";
+  const curve = (name, key, ip = "", i = 0, xKey = "") => ({
+    name,
+    color: chartColor(i),
+    values: points
+      .map((p) => [xKey ? p.stats[""]?.[xKey]?.mean : p.x, p.stats[ip]?.[key]?.mean])
+      .filter((pair) => Number.isFinite(pair[0]))
+      .sort((a, b) => a[0] - b[0]),
+  });
+  let html = "";
+  if (bySize || m.test.execution_mode === "sweep") {
+    let main = "",
+      resources = "",
+      extra = "",
+      latency = "",
+      ratios = "";
+    const rate = [curve("Achieved", "ops_mean")];
+    if (!bySize && phase !== "load")
+      rate.push({ name: "Requested", color: "var(--mut)", values: points.map((p) => [p.x, p.x]) });
+    main += lineFigure("Throughput (ops/s)", rate, axis);
+    for (const key of [
+      "duration_s",
+      "elapsed_s",
+      "coverage_pct",
+      "successful_ops_s",
+      "error_pct",
+      "cpu_s_per_million",
+      "ops_per_core",
+      "bytes_per_op",
+    ]) {
+      const plot = lineFigure(names[key], [curve(label[phase], key)], axis);
+      if (["duration_s", "coverage_pct"].includes(key)) main += plot;
+      else extra += plot;
+    }
+    for (const [q, title] of Object.entries(levels)) {
+      const plot = lineFigure(
+        "Median interval " + title + " (ms)",
+        opKeys.map((k, i) => curve(operations[k], k + "_" + q + "_median_ms", "", i)),
+        axis,
+      );
+      if (q === "p99") main += plot;
+      else latency += plot;
+      latency += lineFigure(
+        "Overall " + title + " (ms)",
+        opKeys.map((k, i) => curve(operations[k], k + "_" + q + "_ms", "", i)),
+        axis,
+      );
+    }
+    for (const [k, title] of Object.entries(hostNames)) {
+      const plot = lineFigure(
+        title,
+        [...hosts].map((ip, i) => curve(ip, hostStat(k), ip, i)),
+        axis,
+        ["cpu_pct", "ram_pct", "disk_util_pct"].includes(k) ? 100 : 0,
+      );
+      if (["cpu_pct", "ram_pct", "rx_mbps", "tx_mbps"].includes(k)) main += plot;
+      else resources += plot;
+    }
+    if (bySize)
+      for (const [key, title] of [
+        ["dataset_ram_ratio", "Logical GB / cluster RAM"],
+        ["storage_ram_ratio", "Live SSTables / cluster RAM"],
+      ]) {
+        ratios += lineFigure("Throughput (ops/s)", [curve(label[phase], "ops_mean", "", 0, key)], title);
+        ratios += lineFigure(
+          "Median interval p99 (ms)",
+          opKeys.map((op, i) => curve(operations[op], op + "_p99_median_ms", "", i, key)),
+          title,
+        );
+      }
+    html =
+      '<div class="lineGrid">' +
+      main +
+      "</div>" +
+      chartGroup("Latency percentiles", latency) +
+      chartGroup("Disk, storage, compactions and JVM", resources) +
+      chartGroup("Execution time and normalized costs", extra) +
+      chartGroup("Dataset-to-memory ratio vs performance", ratios);
+  }
+  el.innerHTML =
+    html +
+    '<details class="traceGroup"><summary>Repetition statistics · 95% confidence intervals</summary><p>Each completed run contributes at most one observation per metric. Sample SD and two-sided Student t intervals require at least two observations.</p>' +
+    table([axis, "Scope", "Metric", "N", "Mean", "Sample SD", "95% low", "95% high"], rows) +
+    "</details>";
 }
 function renderStudies(items) {
   const groups = items.filter((m) => m.study);
   $("studies").innerHTML = groups
     .map((m, i) => {
       const study = m.study;
-      const names = {
-        ...costNames,
-        ops_mean: "Throughput (ops/s)",
-        elapsed_s: "Total execution time (s)",
-        cpu_pct_mean: "CPU (%)",
-        ram_pct_mean: "RAM (%)",
-        ram_used_mib_mean: "RAM (MiB)",
-        rx_mbps_mean: "RX (Mbit/s)",
-        tx_mbps_mean: "TX (Mbit/s)",
-      };
-      for (const op of opKeys) names[op + "_p99_median_ms"] = operations[op] + " p99 (ms)";
-      const rows = [],
-        hosts = new Set();
-      for (const p of study.points)
-        for (const [ip, group] of Object.entries(p.metrics)) {
-          if (ip) hosts.add(ip);
-          for (const [k, s] of Object.entries(group))
-            rows.push([
-              fmt(p.target, 0),
-              ip || "Workload",
-              names[k] || k,
-              s.n,
-              fmt(s.mean, 5),
-              fmt(s.sd, 5),
-              fmt(s.low, 5),
-              fmt(s.high, 5),
-            ]);
-        }
-      let charts = "";
-      if (m.test.execution_mode === "sweep" && study.points.length) {
-        const curve = (name, key, ip = "", i = 0) => ({
-          name,
-          color: chartColor(i),
-          values: study.points.map((p) => [p.target, p.metrics[ip]?.[key]?.mean]),
-        });
-        const axis = "Target ops/s";
-        charts += lineFigure(
-          "Achieved vs requested ops/s",
-          [
-            curve("Achieved", "ops_mean"),
-            {
-              name: "Requested",
-              color: "var(--mut)",
-              values: study.points.map((p) => [p.target, p.target]),
-            },
-          ],
-          axis,
-        );
-        charts += lineFigure(
-          "Median interval p99 (ms)",
-          opKeys.map((k, i) => curve(operations[k], k + "_p99_median_ms", "", i)),
-          axis,
-        );
-        for (const k of ["cpu_pct_mean", "ram_pct_mean", "rx_mbps_mean", "tx_mbps_mean"])
-          charts += lineFigure(
-            names[k],
-            [...hosts].map((ip, i) => curve(ip, k, ip, i)),
-            axis,
-            k.includes("pct") ? 100 : 0,
-          );
-      }
       return (
         '<section class="study"><div class="section-title"><h2>' +
         esc(modeNames[m.test.execution_mode]) +
@@ -351,22 +621,24 @@ function renderStudies(items) {
         '">Select series</button></div><p>' +
         esc(mixDescription(m.test)) +
         " · " +
-        esc(m.test.distribution) +
+        esc(m.test.access_order || m.test.distribution) +
         " · " +
         esc(m.started) +
         " · " +
         esc(study.id) +
-        '</p><div class="lineGrid">' +
-        charts +
-        "</div><details><summary>Repetition statistics · 95% confidence intervals</summary><p>Only completed baseline runs enter the estimates, grouped by target. SD and two-sided Student t intervals require at least two observations per metric.</p>" +
-        table(
-          ["Target ops/s", "Scope", "Metric", "N", "Mean", "Sample SD", "95% low", "95% high"],
-          rows,
-        ) +
-        "</details></section>"
+        '</p><div class="studyPhases"></div></section>'
       );
     })
     .join("");
+  $("studies")
+    .querySelectorAll(".studyPhases")
+    .forEach((el, i) => {
+      const m = groups[i],
+        phases = m.study.points.some((p) => Object.keys(p.load).length)
+          ? ["before", "load"]
+          : ["before"];
+      choosePhase(el, phases, (target, k) => seriesGraphs(target, m, k));
+    });
   $("studies")
     .querySelectorAll("[data-series]")
     .forEach(

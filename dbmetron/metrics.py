@@ -1,5 +1,6 @@
 """Paired counter samples on each host. One reusable SSH connection per node."""
 
+import base64
 import csv
 import json
 import queue
@@ -8,6 +9,7 @@ import shlex
 import subprocess
 import threading
 import time
+import zipfile
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -28,6 +30,22 @@ METRICS = (
     "container_cpu_cores",
     "container_ram_mib",
 )
+EXTRA = (
+    "disk_read_mb_s",
+    "disk_write_mb_s",
+    "disk_iops",
+    "disk_await_ms",
+    "disk_util_pct",
+    "ram_total_mib",
+    "storage_mib",
+    "storage_ram_pct",
+    "pending_compactions",
+    "gc_count",
+    "gc_ms",
+    "compactions",
+    "compacted_mib",
+)
+TOTALS = ("gc_count", "gc_ms", "compactions", "compacted_mib")
 COLUMNS = (
     "run_id",
     "engine",
@@ -38,6 +56,8 @@ COLUMNS = (
     "interface",
     "interval_s",
     *METRICS,
+    *EXTRA,
+    "devices",
     "rx_bytes",
     "tx_bytes",
     "logical_cpus",
@@ -73,6 +93,38 @@ def delta(a, b):
         if count >= 0:
             row[key + "_bytes"] = count
             row[key + "_mbps"] = round(count * 8 / dt / 1e6, 6)
+    if b.get("total"):
+        row["ram_total_mib"] = round(b["total"] / 1024, 3)
+    if a.get("disks") and a["disks"].keys() == b.get("disks", {}).keys():
+        diffs = [
+            [y - x for x, y in zip(prev, b["disks"][dev])]
+            for dev, prev in a["disks"].items()
+        ]
+        if all(min(d) >= 0 for d in diffs):
+            reads, rs, rt, writes, ws, wt, _ = map(sum, zip(*diffs))
+            row.update(
+                devices=" ".join(sorted(a["disks"])),
+                disk_read_mb_s=round(rs * 512 / dt / 1e6, 6),
+                disk_write_mb_s=round(ws * 512 / dt / 1e6, 6),
+                disk_iops=round((reads + writes) / dt, 5),
+                disk_util_pct=min(100, round(max(d[-1] for d in diffs) / (10 * dt), 5)),
+            )
+            if reads + writes:
+                row["disk_await_ms"] = round((rt + wt) / (reads + writes), 6)
+    prev, now = a.get("jmx", {}), b.get("jmx", {})
+    for k in ("gc_count", "gc_ms", "compactions", "compacted_bytes"):
+        if k in now and k in prev and now[k] >= prev[k]:
+            if k == "compacted_bytes":
+                row["compacted_mib"] = round((now[k] - prev[k]) / 2**20, 6)
+            else:
+                row[k] = now[k] - prev[k]
+    if "storage_bytes" in now:
+        row["storage_mib"] = round(now["storage_bytes"] / 2**20, 6)
+        row["storage_ram_pct"] = round(
+            100 * now["storage_bytes"] / (b["total"] * 1024), 6
+        )
+    if "pending_compactions" in now:
+        row["pending_compactions"] = now["pending_compactions"]
     if b.get("cg"):
         row["container_ram_mib"] = round(b["memory"] / 2**20, 3)
         if b["cg"] == a.get("cg") and b["usage"] >= a["usage"]:
@@ -91,7 +143,15 @@ def summarize(rows):
             seconds=round(sum(x["interval_s"] for x in group), 3),
             interface=group[-1]["interface"],
         )
-        for key in METRICS:
+        if group[-1].get("devices"):
+            stats["devices"] = group[-1]["devices"]
+        for key in TOTALS:
+            if all(key in r for r in group):
+                stats[key + "_total"] = round(sum(r[key] for r in group), 6)
+        for key in ("storage_mib", "storage_ram_pct"):
+            if key in group[-1]:
+                stats[key + "_end"] = group[-1][key]
+        for key in METRICS + EXTRA:
             vals = [(x[key], x["interval_s"]) for x in group if key in x]
             if vals:
                 stats[key + "_mean"] = round(
@@ -120,7 +180,14 @@ def summarize(rows):
 
 class Stream:
     def __init__(self, node, container):
-        cmd = shlex.join(["python3", "-u", "-c", PROBE, node["ip"], container])
+        args = ["python3", "-u", "-c", PROBE, node["ip"], container]
+        if node.get("_benchmark_keyspace"):
+            with zipfile.ZipFile(
+                Path(__file__).parent / "workloads" / "dbmetron.jar"
+            ) as z:
+                code = base64.b64encode(z.read("dbmetron/NodeStats.class")).decode()
+            args.extend([node["_benchmark_keyspace"], code])
+        cmd = shlex.join(args)
         self.channel = access.channel(node, cmd, 10)
         if self.channel is not None:
             self.reader = self.channel.makefile("rb")
@@ -159,10 +226,12 @@ class Stream:
             self.channel.close()
             return
         p = self.process
-        if p.poll() is None:
-            p.terminate()
         try:
-            p.wait(2)
+            p.stdin.close()
+        except OSError:
+            pass
+        try:
+            p.wait(3)
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
@@ -191,27 +260,38 @@ class Monitor:
         self.file = None
         if not nodes:
             return
-        self.file = path.open("w", newline="", encoding="utf-8")
+        append = path.exists() and path.stat().st_size > 0
+        self.file = path.open("a" if append else "w", newline="", encoding="utf-8")
         self.csv = csv.DictWriter(self.file, fieldnames=COLUMNS)
-        self.csv.writeheader()
+        if not append:
+            self.csv.writeheader()
         self.file.flush()
         with JOB.lock:
             JOB.hosts = {n["name"]: n["ip"] for n in nodes}
             JOB.trends = {name: deque(maxlen=60) for name in JOB.hosts}
+        ready = []
         for node in nodes:
             changes = queue.Queue()
+            ready.append(threading.Event())
             th = threading.Thread(
-                target=access.inherit(self.worker), args=(node, changes), daemon=True
+                target=access.inherit(self.worker),
+                args=(node, changes, ready[-1]),
+                daemon=True,
             )
             self.workers.append((changes, th))
             th.start()
 
-    def worker(self, node, changes):
+        deadline = time.monotonic() + 12
+        for event in ready:
+            event.wait(max(0, deadline - time.monotonic()))
+
+    def worker(self, node, changes, ready):
         name = node["name"]
         stream = None
         try:
             stream = Stream(node, self.container)
             prev = stream.sample()
+            ready.set()
             phase = self.initial_phase
             while True:
                 try:
@@ -259,6 +339,7 @@ class Monitor:
                     JOB.latest.pop(name, None)
                 JOB.say(f"{name} • Host monitoring stopped ({exc})")
         finally:
+            ready.set()
             if stream:
                 stream.close()
 

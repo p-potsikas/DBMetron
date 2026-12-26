@@ -1,7 +1,9 @@
-"""Small Linux probe sent over stdin-controlled SSH. No installation or writes."""
+"""Small Linux probe sent over stdin-controlled SSH. JMX uses a temporary class file."""
 
 import json
 import os
+import re
+import select
 import subprocess
 import sys
 import time
@@ -58,6 +60,7 @@ def counters(nic, group):
     result = dict(
         at=time.monotonic(),
         cpu=cpu,
+        disks=disks(),
         logical_cpus=os.cpu_count(),
         ticks_per_s=os.sysconf("SC_CLK_TCK"),
         used=mem["MemTotal"] - mem["MemAvailable"],
@@ -78,13 +81,113 @@ def counters(nic, group):
     return result
 
 
-def main(ip, container):
+def disks():
+    """Aggregate only whole leaf devices. Skip partitions, RAID and device mapper layers."""
+    devices = {}
+    try:
+        for line in Path("/proc/diskstats").read_text().splitlines():
+            fields = line.split()
+            if len(fields) < 14:
+                continue
+            name = fields[2]
+            path = Path("/sys/block") / name
+            if Path("/sys/block").is_dir():
+                if (
+                    name.startswith(("loop", "ram", "zram", "sr", "dm-", "md"))
+                    or not path.is_dir()
+                    or any((path / "slaves").iterdir())
+                ):
+                    continue
+            elif not re.fullmatch(
+                r"(?:sd|vd|xvd|hd)[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+", name
+            ):
+                continue
+            devices[name] = [int(fields[i]) for i in (3, 5, 6, 7, 9, 10, 12)]
+    except (OSError, ValueError):
+        return {}
+    return devices
+
+
+class Jmx:
+    """Run a small transient Java reader in the node's own network namespace."""
+
+    def __init__(self, container, keyspace, code):
+        self.p = None
+        if not keyspace or not code:
+            return
+        try:
+            marker = Path("/etc/dbmetron-cassandra-container")
+            if not container and marker.is_file():
+                container = marker.read_text().strip()
+            cmd = ["docker", "exec", "-i", container] if container else []
+            script = """set -eu
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+mkdir "$d/dbmetron"
+printf '%s' "$1" | base64 -d > "$d/dbmetron/NodeStats.class"
+java -Xms8m -Xmx48m -XX:ActiveProcessorCount=1 -cp "$d" dbmetron.NodeStats "$2"
+"""
+            self.p = subprocess.Popen(
+                cmd + ["sh", "-c", script, "stats", code, keyspace],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, ValueError):
+            pass
+
+    def read(self):
+        if not self.p:
+            return {}
+        try:
+            self.p.stdin.write(b"sample\n")
+            self.p.stdin.flush()
+            if select.select([self.p.stdout], [], [], 3)[0]:
+                line = self.p.stdout.readline().split()
+                if len(line) == 6:
+                    return {
+                        k: int(v)
+                        for k, v in zip(
+                            (
+                                "gc_count",
+                                "gc_ms",
+                                "compactions",
+                                "pending_compactions",
+                                "storage_bytes",
+                                "compacted_bytes",
+                            ),
+                            line,
+                        )
+                        if v.isdigit()
+                    }
+        except (OSError, ValueError):
+            pass
+        self.close()
+        return {}
+
+    def close(self):
+        if self.p:
+            try:
+                self.p.stdin.close()
+                self.p.wait(timeout=1)
+            except (OSError, subprocess.TimeoutExpired):
+                self.p.terminate()
+            self.p.stdout.close()
+            self.p = None
+
+
+def main(ip, container, keyspace="", code=""):
     nic = interface(ip)
     group = get_group(container)
-    for _ in sys.stdin:
-        if group is None or not group.is_dir():
-            group = get_group(container)
-        print(json.dumps(counters(nic, group)), flush=True)
+    stats = Jmx(container, keyspace, code)
+    try:
+        for _ in sys.stdin:
+            if group is None or not group.is_dir():
+                group = get_group(container)
+            extra = stats.read()
+            print(json.dumps(dict(counters(nic, group), jmx=extra)), flush=True)
+    finally:
+        stats.close()
 
 
 if __name__ == "__main__":

@@ -316,10 +316,20 @@
                 ><strong>Throughput sweep</strong>Automatic rate series</span
               ></label
             >
+            <label
+              ><input type="radio" name="execution" value="coverage" /><span
+                ><strong>Full Dataset Coverage</strong>Read every key once per pass</span
+              ></label
+            >
+            <label
+              ><input type="radio" name="execution" value="size_sweep" /><span
+                ><strong>Automatic Dataset Size Sweep</strong>Repeat across dataset sizes</span
+              ></label
+            >
           </div>
           <div class="grid three">
             <label
-              >Repetitions per target<input
+              >Repetitions per setting<input
                 type="number"
                 id="repetitions"
                 min="1"
@@ -343,6 +353,37 @@
                 required
             /></label>
           </div>
+          <div hidden id="sizeSettings" class="grid three">
+            <label id="sizesField"
+              >Dataset sizes (GB, ascending)<input
+                id="datasetSizes"
+                value="1, 5, 10, 25, 50, 100, 250, 500, 1000"
+            /></label>
+            <label
+              >Measurement per size<select id="sizeProtocol">
+                <option value="coverage">Full Dataset Coverage</option>
+                <option value="time">Time-based</option>
+              </select></label
+            >
+          </div>
+          <div hidden id="coverageSettings" class="grid three">
+            <label
+              >Access order<select id="accessOrder">
+                <option value="random">Random without replacement</option>
+                <option value="sequential">Sequential key IDs</option>
+              </select></label
+            >
+            <label
+              >Dataset passes<input type="number" id="datasetPasses" min="1" max="30" value="1"
+            /></label>
+            <label
+              >Random seed<input type="number" id="coverageSeed" min="0" max="2147483647" value="42"
+            /></label>
+          </div>
+          <p class="mut" id="coverageNote" hidden>
+            Read-only Workload C. No warmup. Each pass reads every initial key once. A failed or empty
+            read invalidates coverage. Sequential IDs do not imply sequential disk I/O.
+          </p>
           <p id="executionDetail" class="notice" role="status"></p>
           <p class="mut">
             Use at least two repetitions for a sample standard deviation and 95% confidence interval.

@@ -1579,3 +1579,42 @@ textarea::placeholder {
     font-size: 15px;
   }
 }
+
+#executionChoices {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+#sizesField {
+  grid-column: span 2;
+}
+#coverageSettings,
+#sizeSettings {
+  margin-top: 12px;
+}
+.phaseTabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.phaseTabs button[aria-pressed="true"] {
+  background: var(--teal);
+  color: var(--bg);
+}
+.traceGroup {
+  margin: 14px 0;
+}
+.traceGroup > summary {
+  font-weight: 650;
+  cursor: pointer;
+  padding: 8px 0;
+}
+.loadRun {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+@media (max-width: 900px) {
+  #sizesField {
+    grid-column: 1/-1;
+  }
+}

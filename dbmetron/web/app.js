@@ -18,9 +18,9 @@ const label = {
   inventory: "Reading hardware",
   observe: "Recording",
   prepare: "Preparing",
-  load: "Loading data",
+  load: "Load",
   warmup: "Warmup",
-  before: "Baseline",
+  before: "Run · Baseline",
   transition: "Transition",
   after: "After change",
   settle: "Settling",
@@ -608,6 +608,11 @@ function test() {
     ...Object.fromEntries([...Object.keys(schema.test), "node"].map((k) => [k, value($(k))])),
   };
   if (fields.execution_mode === "sweep") fields.target = fields.sweep_rates[0];
+  if (fields.dataset_sizes) fields.gb = fields.dataset_sizes[0];
+  if (fields.dataset_passes != null) {
+    fields.warmup = 0;
+    fields.before = schema.test.before.default;
+  }
   if (fields.execution_mode === "operations") fields.before = schema.test.before.default;
   return fields;
 }
@@ -622,6 +627,7 @@ async function preview() {
     const p = await api("plan", data);
     if (current !== planId) return;
     $("est").textContent =
+      (data.dataset_sizes ? "Largest size · " : "") +
       p.estimate +
       " " +
       (p.reset
@@ -1729,7 +1735,7 @@ async function calibrate() {
     !confirm(
       [
         "Calibrate on " + job.state.active.join(", ") + "?",
-        mixDescription(t) + " · " + t.distribution + " · RF " + t.rf + " · " + t.cl,
+        mixDescription(t) + " · " + (t.access_order || t.distribution) + " · RF " + t.rf + " · " + t.cl,
         calibrationSummary(params, t.gb),
         "Up to " + runs + " load trials and " + runs + " unlimited-rate benchmarks.",
         "This stresses the cluster and creates and drops one temporary keyspace. Use a dedicated test cluster. The experiment dataset is preserved.",
@@ -1992,7 +1998,7 @@ function bindActions() {
       throw Error("The node list changed. Refresh Infrastructure.");
     const runs = manual ? 0 : params.threads.length * 5;
     const warning = [
-      mixDescription(data) + " · " + data.distribution,
+      mixDescription(data) + " · " + (data.access_order || data.distribution),
       executionSummary(p.execution, data, cold),
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
       manual
@@ -2372,7 +2378,9 @@ function historyItem(m) {
     resources = r.resources || {},
     warn = r.monitor_warnings || {};
   const state = m.complete
-    ? Object.keys(warn).length
+    ? Object.keys(warn).length ||
+      Object.keys(r.load_warnings || {}).length ||
+      r.instrumentation_notes?.length
       ? "Partial metrics"
       : "Completed"
     : m.id === job.run_id && busy
@@ -2385,7 +2393,7 @@ function historyItem(m) {
           : "Incomplete";
   const action =
     t.action === "add" ? "+ " + t.node : t.action === "remove" ? "− " + t.node : "Fixed topology";
-  const phases = ["observe", "before", "transition", "after"];
+  const phases = ["observe", "load", "before", "transition", "after"];
   const availableOps = opKeys.filter((k) =>
     Object.values(ph).some((p) => p[k + "_p99_median_ms"] != null),
   );
@@ -2460,7 +2468,7 @@ function historyItem(m) {
           : action,
     ) +
     '</span><span class="' +
-    (m.complete && !Object.keys(warn).length ? "tag" : "warn") +
+    (m.complete && state === "Completed" ? "tag" : "warn") +
     '">' +
     state +
     "</span></summary>";
@@ -2511,7 +2519,8 @@ function historyItem(m) {
     html += tuningReport({ ...t, options: m.options, ...r, complete: m.complete, status: m.status });
     html += "<p>Temporary keyspace · " + esc(m.cleanup) + "</p>";
   }
-  if (t.workload) html += "<p>" + esc(mixDescription(t) + " · " + t.distribution) + "</p>";
+  if (t.workload)
+    html += "<p>" + esc(mixDescription(t) + " · " + (t.access_order || t.distribution)) + "</p>";
   if (t.note) html += "<p>" + esc(t.note) + "</p>";
   if (m.stopped_early) html += '<p class="mut">Recording stopped early by the operator.</p>';
   if (m.error) html += '<p class="error">' + esc(m.error) + "</p>";
@@ -2526,7 +2535,7 @@ function historyItem(m) {
         : " · Node traffic · " + fmt(r.network_gb) + " GB · " + fmt(r.network_mb_s) + " MB/s") +
       "</p>";
   if (!m.kind) html += runResearch(m);
-  if (Object.keys(resources).length) html += '<div class="hostTimeline"></div>';
+  if (summary.length || Object.keys(resources).length) html += '<div class="hostTimeline"></div>';
   if (summary.length)
     html +=
       "<h3>YCSB performance</h3>" +
@@ -2582,7 +2591,10 @@ async function runs() {
     if (target)
       e.addEventListener("toggle", () => {
         if (e.open && !target.childElementCount)
-          renderTrends(target, [currentItems.find((m) => m.id === e.dataset.run)], "", "");
+          runPanels(
+            target,
+            currentItems.find((m) => m.id === e.dataset.run),
+          );
       });
     e.open = open.includes(e.dataset.run);
     if (e.querySelector('a[href$="/environment.json"]')) {

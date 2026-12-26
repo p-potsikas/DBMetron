@@ -105,7 +105,10 @@ class RunTimer:
             )
         after = t["after"] if t["action"] != "none" else 0
         note = "Excludes setup, restarts, topology changes and final checks."
-        if t.get("execution_mode") in ("operations", "hybrid"):
+        if t.get("size_protocol") == "coverage" or t.get("execution_mode") in (
+            "operations",
+            "hybrid",
+        ):
             hybrid = t["execution_mode"] == "hybrid"
             running = phase == "before" and progress.get("unit") == "operations"
             rate = progress.get("rate") if running else t.get("target")

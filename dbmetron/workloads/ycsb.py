@@ -7,29 +7,45 @@ import shutil
 import signal
 import statistics
 import subprocess
+import tempfile
 import threading
 import time
+from collections import defaultdict, deque
 from contextlib import contextmanager
+from pathlib import Path
 
 from ..job import JOB
 from ..settings import INTERVAL, YCSB, LabError
 from .mix import OPERATIONS, PRESETS
 
+BRIDGE = Path(__file__).with_name("dbmetron.jar")
 STATUS = re.compile(r"^\S+ \S+ (\d+) sec: (\d+) operations; ([\d.,]+) current ops/sec")
 HIST = re.compile(r"\[([\w-]+): Count=(\d+), ([^\]]+)\]")
-QUANTILES = {"Avg": "avg", "90": "p90", "99": "p99", "99.9": "p999", "99.99": "p9999"}
-COLUMNS = [
-    "run_id",
-    "engine",
-    "sec",
-    "elapsed_s",
-    "phase",
-    "boundary",
-    "ops",
-    "errors",
-    "operations",
-    "interval_s",
-] + [f"{kind}_{q}_ms" for kind in OPERATIONS for q in QUANTILES.values()]
+QUANTILES = {
+    "Avg": "avg",
+    "90": "p90",
+    "95": "p95",
+    "99": "p99",
+    "99.9": "p999",
+    "99.99": "p9999",
+}
+COLUMNS = (
+    [
+        "run_id",
+        "engine",
+        "sec",
+        "elapsed_s",
+        "phase",
+        "boundary",
+        "ops",
+        "errors",
+        "operations",
+        "interval_s",
+        "dataset_pass",
+    ]
+    + [op + "_samples" for op in OPERATIONS]
+    + [f"{kind}_{q}_ms" for kind in OPERATIONS for q in QUANTILES.values()]
+)
 
 
 def parse_status(line, intended, *, allow_zero=False):
@@ -49,6 +65,7 @@ def parse_status(line, intended, *, allow_zero=False):
         )
         if kind not in OPERATIONS:
             continue
+        row[kind + "_samples"] = int(count)
         for field in values.split(", "):
             key, _, value = field.partition("=")
             if key in QUANTILES:
@@ -58,7 +75,7 @@ def parse_status(line, intended, *, allow_zero=False):
 
 def summarize(rows):
     result = {}
-    for phase in ("before", "transition", "after"):
+    for phase in ("load", "before", "transition", "after"):
         group = [r for r in rows if r["phase"] == phase]
         if not group:
             continue
@@ -73,10 +90,12 @@ def summarize(rows):
             summary["operations"] = sum(r["operations"] for r in group)
             summary["duration_s"] = round(sum(r["interval_s"] for r in group), 6)
         for kind in OPERATIONS:
-            v = [r[f"{kind}_p99_ms"] for r in group if f"{kind}_p99_ms" in r]
-            if v:
-                summary[f"{kind}_p99_median_ms"] = round(statistics.median(v), 4)
-                summary[f"{kind}_p99_worst_ms"] = max(v)
+            for level in ("p95", "p99", "p999"):
+                prefix = f"{kind}_{level}"
+                v = [r[prefix + "_ms"] for r in group if prefix + "_ms" in r]
+                if v:
+                    summary[prefix + "_median_ms"] = round(statistics.median(v), 6)
+                    summary[prefix + "_worst_ms"] = max(v)
         result[phase] = summary
     return result
 
@@ -120,6 +139,10 @@ def preflight(db):
 
     if not shutil.which("java") or not (home(db) / "workloads" / "workloadb").is_file():
         raise LabError("Java or YCSB is missing. Run ./install.sh")
+    if not BRIDGE.is_file() or not zipfile.is_zipfile(BRIDGE):
+        raise LabError(
+            "The DBMetron measurement extension is missing. Run the installer again."
+        )
     wanted = db.binding.replace(".", "/") + ".class"
     for jar in (home(db) / "lib").glob("*.jar"):
         with zipfile.ZipFile(jar) as archive:
@@ -128,21 +151,68 @@ def preflight(db):
     raise LabError(f"YCSB binding {db.binding} was not found. Check YCSB_HOME.")
 
 
+def classpath(db):
+    return str(BRIDGE) + os.pathsep + str(home(db) / "lib" / "*")
+
+
+def recover_p95(db, folder, rows, intended):
+    """Match YCSB HDR samples by operation, count and p99, including partial windows."""
+    files = [
+        str(p)
+        for p in Path(folder).glob("*.hdr")
+        if p.name.startswith("Intended-") == intended
+    ]
+    if not files:
+        return
+    try:
+        lines = subprocess.run(
+            ["java", "-cp", classpath(db), "dbmetron.Intervals", *files],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout.splitlines()
+        values = defaultdict(deque)
+        for line in lines:
+            filename, n, p99, p95 = line.split()
+            kind = (
+                filename.removesuffix(".hdr")
+                .removeprefix("Intended-")
+                .lower()
+                .replace("read-modify-write", "readmodifywrite")
+            )
+            values[kind, int(n), int(p99)].append(int(p95) / 1000)
+        for row in rows:
+            for op in OPERATIONS:
+                if op + "_p99_ms" not in row:
+                    continue
+                match = values.get(
+                    (op, row.get(op + "_samples"), round(row[op + "_p99_ms"] * 1000))
+                )
+                if match:
+                    row[op + "_p95_ms"] = match.popleft()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        JOB.say("Some interval p95 values are unavailable. Review the YCSB log.")
+
+
 def spawn(db, nodes, t, load=False, *, calibration=None):
     threads = t["load_threads"] if load else t["threads"]
+    coverage = t.get("size_protocol") == "coverage" and not calibration
     args = [
         shutil.which("java"),
         "-Duser.language=en",
         "-Duser.country=US",
         "-Xmx4g",
         "-cp",
-        str(home(db) / "lib" / "*"),
+        classpath(db),
         "site.ycsb.Client",
         "-load" if load else "-t",
         "-db",
         db.binding,
         "-p",
-        "workload=site.ycsb.workloads.CoreWorkload",
+        "workload=dbmetron.Coverage"
+        if coverage and not load
+        else "workload=site.ycsb.workloads.CoreWorkload",
         "-threads",
         str(threads),
         "-s",
@@ -150,6 +220,25 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
     if t["target"] and not load:
         args.extend(["-target", str(t["target"])])
     properties = props(db, nodes, t, load)
+    if coverage:
+        properties["insertorder"] = "ordered"
+        if not load:
+            properties.update(
+                {
+                    "coverage.seed": t["coverage_seed"] + t.get("_pass", 0),
+                    "coverage.order": t["access_order"],
+                    "operationcount": properties["recordcount"],
+                }
+            )
+    if not calibration:
+        properties["hdrhistogram.percentiles"] = "95,99,99.9"
+        if t.get("_hdr"):
+            properties.update(
+                {
+                    "hdrhistogram.fileoutput": "true",
+                    "hdrhistogram.output.path": t["_hdr"] + os.sep,
+                }
+            )
     if (
         not load
         and not calibration
@@ -246,7 +335,10 @@ def report(line):
     if match and JOB.progress:
         unit = JOB.progress["unit"]
         if unit in ("records", "operations"):
-            JOB.advance(int(match[2]), float(match[3].replace(",", "")))
+            JOB.advance(
+                int(match[2]) + JOB.progress.get("offset", 0),
+                float(match[3].replace(",", "")),
+            )
             p = JOB.progress
             if p.get("time_limit"):
                 seconds = min(p["time_limit"], int(match[1]))
@@ -260,7 +352,17 @@ def report(line):
 
 def load(db, nodes, t, path):
     JOB.say(f"Loading {t['gb']} GB with {t['load_threads']} threads")
+    with tempfile.TemporaryDirectory() as folder:
+        start = len(JOB.series)
+        summary = load_records(db, nodes, dict(t, _hdr=folder), path)
+        recover_p95(db, folder, JOB.series[start:], False)
+        return summary
+
+
+def load_records(db, nodes, t, path):
     p = spawn(db, nodes, t, True)
+    stats = {}
+    count = seconds = 0
     start = time.monotonic()
     tail = []
     errors = 0
@@ -279,7 +381,19 @@ def load(db, nodes, t, path):
                     errors = max(errors, int(m[1] or m[2]))
                 if m := re.match(r"^\[INSERT\], Return=OK, (\d+)", line):
                     inserted = int(m[1])
+                collect(stats, line)
                 match = STATUS.match(line)
+                if match and int(match[2]) > count:
+                    row = parse_status(line, False, allow_zero=True)
+                    row.update(
+                        phase="load",
+                        boundary=0,
+                        elapsed_s=round(time.monotonic() - start, 4),
+                        interval_s=row["sec"] - seconds,
+                        operations=int(match[2]) - count,
+                    )
+                    JOB.series.append(row)
+                    count, seconds = int(match[2]), row["sec"]
                 if match and time.monotonic() - last > 30:
                     last = time.monotonic()
                     JOB.say(
@@ -291,7 +405,48 @@ def load(db, nodes, t, path):
                 + "\n".join(tail)[-640:]
             )
     JOB.advance(inserted)
+    elapsed = time.monotonic() - start
+    total = float(stats.get("OVERALL", {}).get("RunTime(ms)", elapsed * 1000)) / 1000
+    if count:
+        JOB.series[-1]["interval_s"] = round(
+            total - seconds + JOB.series[-1]["interval_s"], 6
+        )
     JOB.say(f"Data load completed in {(time.monotonic() - start) / 60:.1f} minutes.")
+
+    return dict(
+        duration_s=total,
+        ops_mean=round(inserted / total, 6),
+        operations=inserted,
+        errors=0,
+        coverage_pct=100,
+        verified_records=inserted,
+        stop_reason="dataset",
+        **percentiles(stats, False),
+    )
+
+
+def collect(stats, line):
+    if line.startswith("[") and "], " in line:
+        name, _, rest = line[1:].partition("], ")
+        key, _, val = rest.partition(", ")
+        stats.setdefault(name, {})[key] = val.strip()
+
+
+def percentiles(stats, intended):
+    result = {}
+    for op in OPERATIONS:
+        key = ("Intended-" if intended else "") + op.upper().replace(
+            "READMODIFYWRITE", "READ-MODIFY-WRITE"
+        )
+        for field, value in stats.get(key, {}).items():
+            match = re.fullmatch(
+                r"(95|99|99[.]9)(?:th)?PercentileLatency[(]us[)]", field
+            )
+            if match:
+                result[op + "_p" + match[1].replace(".", "") + "_ms"] = (
+                    float(value) / 1000
+                )
+    return result
 
 
 class Traffic:
@@ -307,7 +462,10 @@ class Traffic:
         self.phase_start = 0
         self.operations = 0
         self.failure = None
-        self.process = spawn(db, nodes, t)
+        self.db = db
+        self.temp = tempfile.TemporaryDirectory()
+        self.start_index = len(JOB.series)
+        self.process = spawn(db, nodes, dict(t, _hdr=self.temp.name))
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -326,7 +484,9 @@ class Traffic:
                         phase = JOB.phase
                         if phase == "finish":
                             continue
-                        prev = JOB.series[-1] if JOB.series else {}
+                        prev = (
+                            JOB.series[-1] if len(JOB.series) > self.start_index else {}
+                        )
                         count = int(STATUS.match(line)[2])
                         row.update(
                             operations=count - self.operations,
@@ -362,7 +522,9 @@ class Traffic:
     def wait(self, seconds, progress=None):
         # Wait for full status windows. The first is a separate startup sample.
         with self.condition:
-            baseline = JOB.series[-1]["sec"] if JOB.series else 0
+            baseline = (
+                JOB.series[-1]["sec"] if len(JOB.series) > self.start_index else 0
+            )
             if progress:
                 if self.first_window:
                     baseline = 0
@@ -370,7 +532,10 @@ class Traffic:
                 self.phase_start = baseline
                 JOB.step(*progress, seconds, "seconds")
             limit = time.monotonic() + seconds + 120
-            while not JOB.series or JOB.series[-1]["sec"] - baseline < seconds:
+            while (
+                len(JOB.series) <= self.start_index
+                or JOB.series[-1]["sec"] - baseline < seconds
+            ):
                 self.alive()
                 if time.monotonic() > limit:
                     raise LabError("Timed out waiting for YCSB measurements.")
@@ -381,35 +546,67 @@ class Traffic:
         kill(self.process)
         self.reader.join()
         self.process.stdout.close()
+        recover_p95(
+            self.db, self.temp.name, JOB.series[self.start_index :], self.intended
+        )
+        self.temp.cleanup()
 
 
 def counted(db, nodes, t, path, origin):
     """Let YCSB divide the exact operation budget across workers and drain its final report."""
-    limit = t["operation_count"]
+    passes = t.get("dataset_passes", 1)
+    results = []
+    for index in range(passes):
+        JOB.checkpoint()
+        with tempfile.TemporaryDirectory() as folder:
+            start = len(JOB.series)
+            part = read_pass(db, nodes, dict(t, _pass=index, _hdr=folder), path, origin)
+            recover_p95(db, folder, JOB.series[start:], t["target"] > 0)
+            results.append(part)
+    if passes == 1:
+        return results[0]
+    duration = sum(p["duration_s"] for p in results)
+    return dict(
+        duration_s=duration,
+        operations=t["operation_count"],
+        ops_mean=round(t["operation_count"] / duration, 6),
+        stop_reason="coverage",
+        verified_records=t["operation_count"],
+        coverage_pct=100,
+        passes=results,
+    )
+
+
+def read_pass(db, nodes, t, path, origin):
+    coverage = t.get("size_protocol") == "coverage"
+    limit = t["gb"] * 1000000 if coverage else t["operation_count"]
+    index = t["_pass"]
     hybrid = t["execution_mode"] == "hybrid"
     JOB.step(
-        "Hybrid measurement" if hybrid else "Operation-based measurement",
+        f"Full dataset coverage · pass {index + 1}/{t['dataset_passes']}"
+        if coverage
+        else ("Hybrid measurement" if hybrid else "Operation-based measurement"),
         80 if t["warmup"] else 75,
         99,
-        limit,
+        t["operation_count"],
         "operations",
     )
+    if coverage:
+        JOB.progress.update(offset=index * limit)
+        JOB.advance(index * limit)
     if hybrid:
         JOB.progress.update(time_limit=t["before"], seconds=0)
     stats = {}
     count = 0
     last = 0
     started = time.monotonic()
-    with path.open("w", encoding="utf-8") as log:
+    with path.open("a" if index else "w", encoding="utf-8") as log:
         proc = spawn(db, nodes, t)
         with lines(proc, timeout=t["before"] + 120 if hybrid else None) as stream:
             for line in stream:
                 log.write(line)
                 log.flush()
-                if line.startswith("[") and "], " in line:
-                    name, _, rest = line[1:].partition("], ")
-                    key, _, val = rest.partition(", ")
-                    stats.setdefault(name, {})[key] = val.strip()
+                collect(stats, line)
                 row = parse_status(line, t["target"] > 0, allow_zero=True)
                 if row is None:
                     continue
@@ -423,6 +620,8 @@ def counted(db, nodes, t, path, origin):
                     operations=current - count,
                     interval_s=row["sec"] - last,
                 )
+                if coverage:
+                    row["dataset_pass"] = index + 1
                 JOB.series.append(row)
                 count, last = current, row["sec"]
         if proc.wait() != 0:
@@ -447,7 +646,21 @@ def counted(db, nodes, t, path, origin):
     # Reconcile the final partial window with the millisecond-resolution total.
     final = JOB.series[-1]
     final["interval_s"] = round(seconds - (last - final["interval_s"]), 6)
+    details = percentiles(stats, t["target"] > 0)
+    if coverage:
+        proof = stats.get("COVERAGE", {})
+        if (
+            proof.get("Issued") != str(limit)
+            or proof.get("Verified") != str(limit)
+            or stats.get("READ", {}).get("Return=OK") != str(limit)
+        ):
+            raise LabError(
+                f"Dataset coverage incomplete. Verified {proof.get('Verified', 'unknown')} of {limit} records. Check ycsb.log."
+            )
+        details.update(verified_records=limit, coverage_pct=100)
+        reason = "coverage"
     return dict(
+        **details,
         duration_s=seconds,
         operations=count,
         ops_mean=round(rate, 6),

@@ -31,7 +31,15 @@ def payload(dest):
         (dest / name).chmod(0o755 if name.endswith(".sh") else 0o644)
     for folder in ("dbmetron", "installer"):
         for path in (SOURCE / folder).rglob("*"):
-            if path.suffix not in {".py", ".css", ".html", ".svg", ".js"}:
+            if path.suffix not in {
+                ".py",
+                ".css",
+                ".html",
+                ".svg",
+                ".js",
+                ".jar",
+                ".java",
+            }:
                 continue
             target = dest / path.relative_to(SOURCE)
             target.parent.mkdir(exist_ok=True, parents=True)

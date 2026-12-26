@@ -37,6 +37,7 @@ TEXT_COLUMNS = {
     "reason",
     "ok",
     "run_id",
+    "devices",
 }
 MAX_ROWS = 1_048_576
 
@@ -93,6 +94,11 @@ COST_FIELDS = (
     "cpu_s_per_million",
     "ops_per_core",
     "bytes_per_op",
+    "wall_s",
+    "coverage_pct",
+    "verified_records",
+    "dataset_ram_ratio",
+    "storage_ram_ratio",
     "stop_reason",
     "error_note",
 )
@@ -101,10 +107,20 @@ COST_FIELDS = (
 def summaries(items):
     runs, phases, hosts = [], [], []
     latency = [
-        f"{op}_p99_{stat}_ms" for op in OPERATIONS for stat in ("median", "worst")
+        f"{op}_{q}{stat}_ms"
+        for q in ("p99", "p95", "p999")
+        for op in OPERATIONS
+        for stat in ("_median", "_worst", "")
     ]
     resources = [
-        f"{metric}_{stat}" for metric in metrics.METRICS for stat in ("mean", "peak")
+        f"{metric}_{stat}"
+        for metric in metrics.METRICS + metrics.EXTRA
+        for stat in ("mean", "peak")
+    ] + [
+        "devices",
+        "storage_mib_end",
+        "storage_ram_pct_end",
+        *[key + "_total" for key in metrics.TOTALS],
     ]
     for ref, rid, _, m in items:
         t = m.get("test", {})
@@ -140,7 +156,10 @@ def summaries(items):
                 t.get("target"),
                 t.get("cold_start"),
                 t.get("warmup"),
-                t.get("before") if t.get("execution_mode") != "operations" else None,
+                t.get("before")
+                if t.get("execution_mode") != "operations"
+                and not t.get("dataset_passes")
+                else None,
                 t.get("action"),
                 t.get("after"),
                 m.get("measurement", {}).get("latency"),
@@ -156,6 +175,15 @@ def summaries(items):
                 t.get("repetitions", 1),
                 (m.get("batch") or {}).get("id"),
                 (m.get("batch") or {}).get("repetition"),
+                t.get("size_protocol"),
+                t.get("access_order"),
+                t.get("dataset_passes"),
+                t.get("coverage_seed"),
+                ", ".join(map(str, t.get("dataset_sizes", []))),
+                " | ".join(result.get("instrumentation_notes", [])),
+                " | ".join(
+                    f"{n} · {e}" for n, e in result.get("load_warnings", {}).items()
+                ),
             ]
         )
         for phase, v in result.get("phases", {}).items():
@@ -228,6 +256,13 @@ def summaries(items):
             "Repetitions per target",
             "Series",
             "Repetition",
+            "Size protocol",
+            "Access order",
+            "Dataset passes",
+            "Seed",
+            "Sizes (GB)",
+            "Instrumentation notes",
+            "Load warnings",
         ],
         runs,
     )
@@ -270,7 +305,15 @@ def comparison(book, items, view, heading):
         if all(m.get("kind") == "recording" for _, _, _, m in items)
         else "before"
     )
-    if phase not in ("before", "transition", "after", "observe", "warmup", "startup"):
+    if phase not in (
+        "load",
+        "before",
+        "transition",
+        "after",
+        "observe",
+        "warmup",
+        "startup",
+    ):
         raise LabError("Unknown comparison phase.")
     peak = view.get("stat") == "peak"
     node = view.get("node")
@@ -431,14 +474,17 @@ def write_sheets(book, items, view):
         rows = (
             [
                 study["id"],
-                point["target"],
+                point.get("target"),
+                point.get("gb"),
+                phase,
                 host or "Benchmark",
                 key,
                 *(v.get(k) for k in ("n", "mean", "sd", "low", "high")),
             ]
             for study in stats
             for point in study["points"]
-            for host, values in point["metrics"].items()
+            for phase, field in (("Load", "load"), ("Run", "metrics"))
+            for host, values in point[field].items()
             for key, v in values.items()
         )
         tabs.append(
@@ -447,6 +493,8 @@ def write_sheets(book, items, view):
                 [
                     "Series",
                     "Target ops/s",
+                    "Dataset (GB)",
+                    "Phase",
                     "Scope",
                     "Metric",
                     "N",
@@ -501,6 +549,114 @@ def write_sheets(book, items, view):
                     )
         if index:
             sheet.autofilter(0, 0, (index - 1) % (MAX_ROWS - 1) + 1, len(headers) - 1)
+
+    size_charts(book, stats, heading)
+
+
+def size_charts(book, studies, heading):
+    """Use numeric GB values and preserve gaps when a host or metric is missing."""
+    names = {
+        "ops_mean": "Throughput (ops/s)",
+        "duration_s": "Duration (s)",
+        "elapsed_s": "Experiment time (s)",
+        "coverage_pct": "Coverage (%)",
+        "cpu_s_per_million": "CPU-s / 1M successful ops",
+        "ops_per_core": "Ops/s per logical CPU",
+        "bytes_per_op": "Network bytes / successful op",
+        "cpu_pct_mean": "CPU (%)",
+        "ram_pct_mean": "RAM (%)",
+        "ram_used_mib_mean": "RAM (MiB)",
+        "rx_mbps_mean": "Network RX (Mbit/s)",
+        "tx_mbps_mean": "Network TX (Mbit/s)",
+        "disk_iops_mean": "Disk IOPS",
+        "disk_await_ms_mean": "Disk await (ms)",
+        "disk_util_pct_mean": "Disk utilization (%)",
+        "disk_read_mb_s_mean": "Disk read (MB/s)",
+        "disk_write_mb_s_mean": "Disk write (MB/s)",
+        "storage_mib_end": "Live SSTables (MiB)",
+        "storage_ram_pct_end": "SSTables / RAM (%)",
+        "compactions_total": "Compaction tasks",
+        "compacted_mib_total": "Compacted (MiB)",
+        "pending_compactions_mean": "Pending compactions",
+        "gc_count_total": "JVM collections",
+        "gc_ms_total": "JVM GC (ms)",
+    }
+    for op in OPERATIONS:
+        for q, title in (("p95", "p95"), ("p99", "p99"), ("p999", "p99.9")):
+            names[f"{op}_{q}_median_ms"] = f"{op.title()} median interval {title} (ms)"
+    for index, study in enumerate(studies, 1):
+        if study.get("axis") != "gb":
+            continue
+        for field, title in (("load", "Load"), ("metrics", "Run")):
+            points = study["points"]
+            if not any(point[field] for point in points):
+                continue
+            tab = f"Size {index} {title}"
+            ws = book.add_worksheet(tab)
+            ws.set_column(0, 0, 26)
+            ws.set_column(1, 10, 21)
+            ws.freeze_panes(1, 1)
+            ws.write_row(0, 0, [title, study["id"]], heading)
+            row = 2
+            for key, caption in names.items():
+                hosts = sorted(
+                    {host for p in points for host, d in p[field].items() if key in d}
+                )
+                if not hosts:
+                    continue
+                axes = ["gb"]
+                if key == "ops_mean" or "_p99_median_ms" in key:
+                    axes.extend(
+                        k
+                        for k in ("dataset_ram_ratio", "storage_ram_ratio")
+                        if any(k in p[field].get("", {}) for p in points)
+                    )
+                for axis in axes:
+                    xlabel = {
+                        "gb": "Dataset (GB)",
+                        "dataset_ram_ratio": "Logical GB / RAM",
+                        "storage_ram_ratio": "Live SSTables / RAM",
+                    }[axis]
+                    data = []
+                    for point in points:
+                        m = point[field]
+                        x = (
+                            point["gb"]
+                            if axis == "gb"
+                            else m.get("", {}).get(axis, {}).get("mean")
+                        )
+                        if x is None:
+                            continue
+                        data.append(
+                            [x] + [m.get(h, {}).get(key, {}).get("mean") for h in hosts]
+                        )
+                    ws.write_row(row, 0, [caption, xlabel], heading)
+                    row += 1
+                    ws.write_row(
+                        row, 0, [xlabel, *[h or "Workload" for h in hosts]], heading
+                    )
+                    data.sort(key=lambda r: r[0])
+                    for j, values in enumerate(data, 1):
+                        ws.write_row(row + j, 0, values)
+                    chart = book.add_chart(
+                        {"type": "scatter", "subtype": "straight_with_markers"}
+                    )
+                    for col, h in enumerate(hosts, 1):
+                        chart.add_series(
+                            {
+                                "name": h or "Workload",
+                                "categories": [tab, row + 1, 0, row + len(data), 0],
+                                "values": [tab, row + 1, col, row + len(data), col],
+                                "categories_data": [r[0] for r in data],
+                                "values_data": [r[col] for r in data],
+                            }
+                        )
+                    chart.set_title({"name": caption})
+                    chart.set_x_axis({"name": xlabel, "min": 0})
+                    chart.set_y_axis({"min": 0})
+                    chart.set_size({"width": 550, "height": 280})
+                    ws.insert_chart(row, len(hosts) + 2, chart)
+                    row += max(16, len(data) + 2)
 
 
 def workbook(root, ids, view=None):
