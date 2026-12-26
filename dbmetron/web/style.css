@@ -1,4 +1,6 @@
 :root {
+  color-scheme: light;
+  --field-line: #a7bbcc;
   --ink: #152b43;
   --mut: #55697c;
   --line: #d8e2eb;
@@ -67,7 +69,7 @@ footer {
 .bar select {
   width: auto;
   color: #f8fbff;
-  background: #1f3a55;
+  background-color: #1f3a55;
   border-color: #41617a;
   font-weight: 600;
   opacity: 1;
@@ -205,7 +207,7 @@ button {
   max-width: 100%;
   font: inherit;
   font-size: 14px;
-  border: 1px solid #becdd9;
+  border: 1px solid var(--field-line);
   border-radius: 7px;
 }
 label {
@@ -224,13 +226,45 @@ label.check {
   min-height: 39px;
 }
 select,
-input:not([type="checkbox"]) {
+input:not([type="checkbox"]):not([type="radio"]) {
   width: 100%;
+  height: 42px;
+  margin: 0;
+  line-height: 20px;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 8px;
 }
-input[type="checkbox"] {
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 36px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2352697e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 6 5 5 5-5'/%3E%3C/svg%3E");
+  background-position: right 11px center;
+  background-repeat: no-repeat;
+  background-size: 16px;
+}
+:root[data-theme="dark"] select,
+.bar select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23c9deed' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 6 5 5 5-5'/%3E%3C/svg%3E");
+}
+@media (forced-colors: active) {
+  select {
+    appearance: auto;
+    background-image: none !important;
+  }
+}
+input[type="checkbox"],
+input[type="radio"] {
   accent-color: var(--teal);
   width: 17px;
+  height: 17px;
+  min-height: 17px;
   margin: 0;
+  padding: 0;
+  flex: none;
 }
 button,
 summary {
@@ -495,9 +529,8 @@ footer {
     width: 29px;
     height: 29px;
   }
-  .bar select {
-    font-size: 13px;
-    padding: 6px;
+  .bar .brand {
+    width: 100%;
   }
   .nav {
     gap: 0;
@@ -550,24 +583,19 @@ footer {
     margin: 0;
   }
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --ink: #e7f2fe;
-    --card: #152a3a;
-    --bg: #10202e;
-    --mut: #abc0d4;
-    --teal: #65dec9;
-    --soft: #183d3d;
-    --warn: #efb375;
-    --blue: #86a9ff;
-    --line: #304758;
-    --red: #ff9b9b;
-  }
-  input,
-  select,
-  button {
-    border-color: #456074;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --field-line: #537186;
+  --ink: #e7f2fe;
+  --card: #152a3a;
+  --bg: #10202e;
+  --mut: #abc0d4;
+  --teal: #65dec9;
+  --soft: #183d3d;
+  --warn: #efb375;
+  --blue: #86a9ff;
+  --line: #304758;
+  --red: #ff9b9b;
 }
 .bar select:disabled {
   opacity: 1;
@@ -1256,4 +1284,84 @@ textarea::placeholder {
 }
 #threadPanel .actions {
   align-items: center;
+}
+
+@media (min-width: 901px) and (max-width: 1160px) {
+  #common {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.themeChoice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.themeChoice select {
+  width: auto;
+  height: 40px;
+  min-width: 106px;
+  font-size: 14px;
+}
+.bar .themeChoice {
+  color: #d4e4ee;
+  color-scheme: dark;
+}
+.bar .themeChoice select:focus-visible {
+  outline-color: #65dec9;
+}
+#runTime {
+  padding-block: 16px;
+}
+.clockRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.clockRow > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 3px solid var(--line);
+  padding-left: 14px;
+}
+.clockRow > div:nth-child(2) {
+  border-color: var(--teal);
+}
+.clockRow span {
+  color: var(--mut);
+  font-weight: 500;
+  font-size: 13px;
+}
+.clockRow strong {
+  font-size: clamp(18px, 2vw, 24px);
+  font-weight: 650;
+}
+#remainingTime {
+  color: var(--teal);
+}
+#timeNote {
+  margin-top: 10px;
+}
+@media (max-width: 650px) {
+  .clockRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .clockRow > div {
+    padding-left: 8px;
+  }
+  .clockRow span {
+    font-size: 12px;
+  }
+  #finishBlock {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+  #finishBlock strong {
+    font-size: 14px;
+  }
 }

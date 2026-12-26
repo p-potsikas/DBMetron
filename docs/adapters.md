@@ -96,6 +96,8 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/calibrate` | Send fixed-topology experiment settings, `confirm_calibration: true` and a `calibration` object such as `{"mode":"standard","threads":[2,4,8],"seconds":30,"repeats":5,"timeout_minutes":60,"saturation_pct":3}`. Read trial rows and scores in the job's `calibration` field. |
 | `GET /api/job` | Read `calibration_remaining_s` during the sweep, `progress`, the bounded YCSB `output` tail, `thread_settings`, phase, samples and run ID. |
 
+For experiments, calibrations and host recordings, `GET /api/job` includes a `timing` object with controller-side `elapsed_s`, estimated `remaining_s` and an explanatory `note`. Treat a null estimate as unknown. Only successful completion reports zero. The job clock is independent of the progress bar and calibration deadline.
+
 During a sweep, `progress.trial_phase` and `progress.threads` identify the current sample. Use `calibration.selection` in the job response to distinguish measured counts from configured fallbacks after timeout.
 
 Both calibration routes derive the record count from `mode` and the validated experiment size. Choose `fast`, `standard` or `research`. Durations default to 15, 30 and 60 seconds respectively. Research accepts 60–120 seconds. Fast and Standard accept 5–600. Use whole minutes from 1 to 10,080 for `timeout_minutes` and a percentage from 0.1 to 100 with at most one decimal place for `saturation_pct`. Requests from v0.9 clients with `records` and no mode retain their explicit sample size. See the [measurement protocol](measurements.md#thread-calibration).

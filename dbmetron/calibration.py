@@ -14,6 +14,7 @@ from .adapters.cassandra_ip import session
 from .experiment import utc
 from .job import JOB, Cancelled
 from .settings import LabError, integer, write_json
+from .timing import RunTimer
 from .workloads import ycsb
 
 DEFAULTS = dict(
@@ -235,6 +236,7 @@ def run(store, t, opts, parent=None):
     automatic = parent is not None
     if not automatic:
         JOB.kind = "calibration"
+        JOB.timer = RunTimer()
     JOB.phase = "prepare"
     db = IP_ADAPTERS["cassandra"]
     nodes = [dict(store.node(name)) for name in store.state()["active"]]

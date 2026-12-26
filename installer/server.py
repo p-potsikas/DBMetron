@@ -20,6 +20,7 @@ ASSETS = {
     "/": (WEB / "index.html", "text/html"),
     "/app.js": (WEB / "app.js", "text/javascript"),
     "/style.css": (WEB / "style.css", "text/css"),
+    "/theme.js": (SOURCE / "dbmetron/web/theme.js", "text/javascript"),
     "/mark.svg": (SOURCE / "dbmetron/web/mark.svg", "image/svg+xml"),
 }
 

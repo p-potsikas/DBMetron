@@ -8,6 +8,7 @@ from .experiment import utc
 from .job import JOB, Cancelled
 from .metrics import Monitor
 from .settings import INTERVAL, LabError, write_json
+from .timing import RunTimer
 
 
 def participants(store, profile=None, target=None):
@@ -33,6 +34,7 @@ def participants(store, profile=None, target=None):
 
 
 def run(store, nodes, duration=None):
+    JOB.timer = RunTimer()
     joining = duration is None
     kind = "join" if joining else "recording"
     JOB.kind = kind
@@ -79,6 +81,8 @@ def run(store, nodes, duration=None):
             JOB.checkpoint()
         JOB.phase = "transition" if joining else "observe"
         origin = time.monotonic()
+        if not joining:
+            JOB.timer.record_until = origin + duration
         meta["measurement_start_utc"] = utc()
         monitor = Monitor(
             nodes,

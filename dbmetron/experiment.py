@@ -10,6 +10,7 @@ from .job import JOB, Cancelled
 from .metrics import Monitor
 from .remote import net_bytes
 from .settings import INTERVAL, LabError, read_json, write_json
+from .timing import RunTimer
 from .workloads import ycsb
 
 
@@ -213,6 +214,7 @@ def autotune(store, t, nodes, meta, out):
 
 
 def run(store, t, passwords=None):
+    JOB.timer = RunTimer(t)
     cfg = store.config()
     db = store.db
     nodes = [store.node(name) for name in store.state()["active"]]
@@ -332,6 +334,11 @@ def run(store, t, passwords=None):
     finally:
         if passwords:
             passwords.clear()
-        meta.update(ended=utc(), active_after=store.state()["active"])
+        JOB.timer.stop()
+        meta.update(
+            ended=utc(),
+            elapsed_s=JOB.timer.elapsed(),
+            active_after=store.state()["active"],
+        )
         write_json(out / "run.json", meta)
         JOB.phase = "finish"

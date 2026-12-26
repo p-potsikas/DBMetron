@@ -2101,6 +2101,50 @@ function hostCards() {
     })
     .join("");
 }
+function durationText(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  return [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
+
+let lastTimingUpdate = 0;
+function renderTiming() {
+  const timing = job.timing;
+  $("runTime").hidden = !timing;
+  if (!timing) return;
+  const delta = busy ? Math.max(0, (performance.now() - lastTimingUpdate) / 1000) : 0;
+  const stale = delta > 7;
+  const remaining = timing.remaining_s;
+  const projected = busy && remaining != null && !stale && remaining > 0;
+  $("elapsedTime").textContent = durationText(timing.elapsed_s + (stale ? 0 : delta));
+  $("remainingTime").textContent = projected
+    ? durationText(Math.max(1, Math.ceil(remaining - delta)))
+    : !busy
+      ? remaining === 0
+        ? "00:00:00"
+        : "—"
+      : stale
+        ? "—"
+        : "Estimating…";
+  $("finishBlock").hidden = !projected;
+  if (projected) {
+    const end = new Date(Date.now() + 1000 * Math.max(1, remaining - delta));
+    const sameDay = end.toDateString() === new Date().toDateString();
+    $("finishTime").textContent = end.toLocaleString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      ...(sameDay ? {} : { day: "numeric", month: "short" }),
+    });
+  }
+  $("timeNote").textContent = stale ? "Waiting for a controller update." : timing.note;
+  $("timeNote").hidden = !$("timeNote").textContent;
+}
+setInterval(() => {
+  if (busy && !$("monitor").hidden) renderTiming();
+}, 1000);
+
 function renderProgress() {
   const p = job.progress;
   $("liveYcsb").hidden = !p;
@@ -2132,6 +2176,7 @@ function renderProgress() {
   }
 }
 function monitor() {
+  renderTiming();
   renderProgress();
   renderCalibration();
   hostCards();
@@ -2270,6 +2315,7 @@ function historyItem(m) {
     state +
     "</span></summary>";
   html += '<p class="mut">' + esc(m.id) + "</p>";
+  if (m.elapsed_s != null && !m.kind) html += "<p>Elapsed time · " + durationText(m.elapsed_s) + "</p>";
   if (m.kind && m.connection_mode === "managed") {
     html += '<p class="mut">' + esc(m.nodes.map((n) => n.name + " · " + n.ip).join(" / ")) + "</p>";
   }
@@ -2398,6 +2444,7 @@ async function tick() {
   if (key !== engine || previousMode !== mode) return;
   const change = JSON.stringify(j.state) !== JSON.stringify(job.state);
   job = j;
+  lastTimingUpdate = performance.now();
   busy = j.status === "running";
   const st = j.state;
   $("status").className = "state " + j.status;

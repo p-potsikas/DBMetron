@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   font:
     15px/1.5 system-ui,
     sans-serif;
@@ -318,4 +319,74 @@ progress {
     gap: 6px;
     flex-wrap: wrap;
   }
+}
+
+.themeChoice select {
+  font: inherit;
+  font-size: 14px;
+  color-scheme: dark;
+  color: white;
+  padding: 0 10px;
+  background: #1f3a55;
+  border: 1px solid #537186;
+  height: 40px;
+  min-width: 100px;
+  border-radius: 8px;
+}
+@media (max-width: 620px) {
+  .themeChoice {
+    margin-left: auto;
+  }
+}
+@media (max-width: 365px) {
+  #version {
+    display: none;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  color: #e7f2fe;
+  background: #10202e;
+  --muted: #abc0d4;
+  --teal: #65dec9;
+  --line: #304758;
+}
+[data-theme="dark"] article,
+[data-theme="dark"] .secondary,
+[data-theme="dark"] .quiet {
+  background: #152a3a;
+}
+[data-theme="dark"] #steps li:not(:last-child):after {
+  background: var(--line);
+}
+[data-theme="dark"] #steps li:before,
+[data-theme="dark"] small,
+[data-theme="dark"] #hardware {
+  background: #1e394e;
+}
+[data-theme="dark"] #steps li[aria-current]:before,
+[data-theme="dark"] button:not(.secondary):not(.quiet),
+[data-theme="dark"] .check {
+  background: #007461;
+  color: white;
+}
+[data-theme="dark"] .ready,
+[data-theme="dark"] #steps li.done:before,
+[data-theme="dark"] label:has(input:checked) {
+  background: #183d3d;
+  color: var(--teal);
+}
+[data-theme="dark"] aside {
+  color: var(--muted);
+}
+[data-theme="dark"] label b {
+  color: #e7f2fe;
+}
+[data-theme="dark"] .install {
+  background: #233e67;
+  color: #bcd3ff;
+}
+[data-theme="dark"] #error {
+  background: #492331;
+  color: #ffc1bc;
 }

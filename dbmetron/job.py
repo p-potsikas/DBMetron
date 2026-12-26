@@ -1,6 +1,7 @@
 """Single writer for local and remote state."""
 
 import threading
+import time
 from datetime import datetime
 
 from .access import inherit
@@ -24,8 +25,11 @@ class Job:
         self.calibration_deadline = None
         self.progress = None
         self.output = []
+        self.timer = None
 
     def step(self, title, start, end, total=None, unit=""):
+        if self.timer:
+            self.timer.step_start = time.monotonic()
         self.progress = dict(
             title=title,
             start=start,
@@ -48,6 +52,8 @@ class Job:
             return
         current = min(p["total"], max(p["current"], current))
         percent = p["start"] + (p["end"] - p["start"]) * current / p["total"]
+        if self.timer:
+            self.timer.reported_at = time.monotonic()
         self.progress = dict(p, current=current, percent=round(percent, 2), rate=rate)
 
     def busy(self):
@@ -83,8 +89,10 @@ class Job:
             self.calibration_deadline = None
             self.progress = None
             self.output = []
+            self.timer = None
 
             def run():
+                status = "error"
                 try:
                     fn(*args)
                     if self.progress:
@@ -96,15 +104,19 @@ class Job:
                             rate=None,
                         )
                     self.say("Completed.")
-                    self.status = "done"
+                    status = "done"
                 except Cancelled:
                     self.say(
                         "Cancelled. Check cluster status. Operations already started on the nodes may still be running."
                     )
-                    self.status = "cancelled"
+                    status = "cancelled"
                 except Exception as e:
                     self.say(f"ERROR • {e}")
-                    self.status = "error"
+                finally:
+                    with self.lock:
+                        if self.timer:
+                            self.timer.stop()
+                        self.status = status
 
             self.thread = threading.Thread(target=inherit(run), daemon=True)
             self.thread.start()

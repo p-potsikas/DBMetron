@@ -364,6 +364,7 @@ def create_app(root=DATA):
                 if visible and deadline
                 else None,
                 progress=JOB.progress if visible else None,
+                timing=JOB.timer.snapshot(JOB) if visible and JOB.timer else None,
                 output=JOB.output.copy() if visible else [],
                 thread_settings=experiment.saved_threads(s),
                 hosts=JOB.hosts.copy() if visible else {},
