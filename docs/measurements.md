@@ -183,3 +183,12 @@ The controller creates `monitoring_validation.json` for each Cassandra trial. It
 An IP connection must match the saved CQL host ID. Duplicate JMX identities fail validation. A zero delta for garbage collection, compaction, disk or network activity is valid. Disk await is undefined without completed operations, so it is excluded from mandatory fields. Optional cgroup counters are also excluded. The initial storage reading validates access and has no role in the benchmark's dataset size or throughput calculations.
 
 The validation checks instrumentation availability and completeness. It does not certify cluster health, statistical significance, workload success or experimental comparability. Use the same monitoring policy across compared runs. Sampling and starting a temporary Java process consume host resources. Preflight sampling stays outside measured YCSB windows.
+
+## JMX timelines and Excel
+
+The Monitor uses the same deltas and gauges as each row written to `resources.csv`. It does not poll the JVM again. Live history is bounded to 120 samples for each node and phase. A new measured Run keeps the preceding Load window available within that trial. Switching to another sweep point or repetition clears the window.
+
+- The time origin is the earliest interval start in the phase across the nodes. The plotted timestamp is the end of each interval. Selecting one IP preserves the time origin.
+- `gc_count`, `gc_ms`, `compactions` and `compacted_mib` are interval deltas. Intervals can differ in length at boundaries. Check `interval_s` before comparing magnitudes. Summary bars use phase totals for complete counters.
+- `pending_compactions`, `storage_mib` and `storage_ram_pct` are gauges. The storage ratio describes live SSTable size relative to total RAM and does not measure cache occupancy.
+- Each saved curve contains at most 1,200 evenly indexed observations, including the first and last. Downsampling can omit brief spikes or gaps. Use the complete **Host samples** worksheet or CSV for numerical analysis. The Excel JMX charts and Results share this selection and match hosts by IP. Unavailable observations are blank, and measured zeroes are numeric.

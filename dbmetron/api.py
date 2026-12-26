@@ -14,6 +14,7 @@ from . import (
     cold,
     experiment,
     export,
+    metrics,
     recording,
     research,
 )
@@ -404,6 +405,7 @@ def create_app(root=DATA):
                 timing=JOB.timer.snapshot(JOB) if visible and JOB.timer else None,
                 output=JOB.output.copy() if visible else [],
                 thread_settings=experiment.saved_threads(s),
+                jmx=metrics.live_jmx(JOB) if visible and JOB.jmx else None,
                 hosts=JOB.hosts.copy() if visible else {},
                 errors=JOB.errors.copy() if visible else {},
                 trends={key: list(rows) for key, rows in JOB.trends.items()}

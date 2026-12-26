@@ -551,6 +551,7 @@ def write_sheets(book, items, view):
             sheet.autofilter(0, 0, (index - 1) % (MAX_ROWS - 1) + 1, len(headers) - 1)
 
     size_charts(book, stats, heading)
+    jmx_charts(book, items, view, heading)
 
 
 def size_charts(book, studies, heading):
@@ -657,6 +658,141 @@ def size_charts(book, studies, heading):
                     chart.set_size({"width": 550, "height": 280})
                     ws.insert_chart(row, len(hosts) + 2, chart)
                     row += max(16, len(data) + 2)
+
+
+JMX_TITLES = {
+    "gc_count": "JVM collections per interval",
+    "gc_ms": "JVM collection time per interval (ms)",
+    "pending_compactions": "Pending compactions",
+    "compactions": "Completed compaction tasks per interval",
+    "compacted_mib": "Compacted per interval (MiB)",
+    "storage_mib": "Live SSTables (MiB)",
+    "storage_ram_pct": "Live SSTables / RAM (%)",
+}
+
+
+def jmx_charts(book, items, view, heading):
+    """Align the same IP in different trials on independent numeric time axes."""
+    indices = [1 + research.TIMELINE.index(k) for k in metrics.JMX]
+    colors = ["#007461", "#345DCA", "#AA620D", "#854BA8", "#BA3A4A"]
+    selected_ip = view.get("node")
+    for phase, label in (
+        ("load", "Load"),
+        ("before", "Run"),
+        ("transition", "Transition"),
+        ("after", "After"),
+    ):
+        source = None
+        part = pos = 0
+        groups = {}
+        for ref, _, folder, meta in items:
+            if phase in ("transition", "after") and phase not in meta.get(
+                "result", {}
+            ).get("resources", {}):
+                continue
+            data = research.trends(folder / "resources.csv", phase, True)
+            for ip, rows in data.items():
+                if selected_ip and selected_ip != ip:
+                    continue
+                points = [[r[0], *(r[i] for i in indices)] for r in rows]
+                if not any(v is not None for r in points for v in r[1:]):
+                    continue
+                # One continuous source range per run and node, even across sheet splits.
+                if source is None or pos + len(points) > MAX_ROWS:
+                    part += 1
+                    source = book.add_worksheet(
+                        f"JMX {label} data" + (f" {part}" if part > 1 else "")
+                    )
+                    source.freeze_panes(1, 2)
+                    source.set_column(0, 0, 9)
+                    source.set_column(1, 2, 20)
+                    source.set_column(3, 9, 44)
+                    source.set_row(0, 35)
+                    source.write_row(
+                        0,
+                        0,
+                        [
+                            "Run",
+                            "Node IP",
+                            "Phase seconds",
+                            *(JMX_TITLES[k] for k in metrics.JMX),
+                        ],
+                        heading,
+                    )
+                    pos = 1
+                first = pos
+                for point in points:
+                    source.write_row(pos, 0, [ref, ip, *point])
+                    pos += 1
+                groups.setdefault(ip, []).append((ref, source.name, first, points))
+        if not groups:
+            continue
+        plots = book.add_worksheet("JMX " + label)
+        plots.set_tab_color("#007461")
+        plots.hide_gridlines(2)
+        plots.set_column(0, 13, 11)
+        plots.freeze_panes(2, 0)
+        plots.merge_range(
+            0, 0, 0, 13, f"Cassandra JMX  /  {label}  /  Time from phase start", heading
+        )
+        plots.set_row(0, 28)
+        plots.merge_range(
+            1,
+            0,
+            1,
+            13,
+            "Each series represents a run from Runs. Up to 1,200 readings per series. See Host samples for full data. Gaps indicate missing values.",
+        )
+        top = 3
+        for ip, entries in groups.items():
+            plots.merge_range(top, 0, top, 13, f"{ip}   /   {label}", heading)
+            plots.set_row(top, 23)
+            top += 1
+            count = 0
+            for offset, key in enumerate(metrics.JMX, 1):
+                available = [
+                    e for e in entries if any(p[offset] is not None for p in e[3])
+                ]
+                # Excel allows at most 255 series per chart.
+                for start in range(0, len(available), 255):
+                    chart = book.add_chart(
+                        {"type": "scatter", "subtype": "straight_with_markers"}
+                    )
+                    for ref, tab, first, points in available[start : start + 255]:
+                        last = first + len(points) - 1
+                        color = colors[(int(ref[1:]) - 1) % len(colors)]
+                        chart.add_series(
+                            {
+                                "name": ref,
+                                "categories": [tab, first, 2, last, 2],
+                                "values": [tab, first, 2 + offset, last, 2 + offset],
+                                "categories_data": [p[0] for p in points],
+                                "values_data": [p[offset] for p in points],
+                                "line": {"color": color, "width": 1.5},
+                                "marker": {
+                                    "type": "circle",
+                                    "size": 3,
+                                    "fill": {"color": color},
+                                    "border": {"color": color},
+                                },
+                            }
+                        )
+                    chart.show_blanks_as("gap")
+                    chart.set_title(
+                        {"name": f"{ip} · {JMX_TITLES[key]}", "name_font": {"size": 11}}
+                    )
+                    chart.set_x_axis({"name": "Seconds from phase start", "min": 0})
+                    chart.set_y_axis({"min": 0})
+                    chart.set_legend({"position": "bottom"})
+                    chart.set_size({"width": 545, "height": 292})
+                    plots.insert_chart(
+                        top + 16 * (count // 2),
+                        0,
+                        chart,
+                        {"x_offset": 560 * (count % 2)},
+                    )
+                    count += 1
+            top += 16 * ((count + 1) // 2) + 1
 
 
 def workbook(root, ids, view=None):

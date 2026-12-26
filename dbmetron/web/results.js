@@ -265,7 +265,7 @@ function drawComparison() {
           columns
             .map(([key, title], idx) =>
               bars(
-                title,
+                title + (jmxKeys.includes(key) ? " · " + hostStat(key, peak).split("_").at(-1) : ""),
                 samples.map((s) => s?.[hostStat(key, peak)]),
                 scales[idx],
               ),

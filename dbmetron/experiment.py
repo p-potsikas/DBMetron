@@ -402,6 +402,7 @@ def run(store, t, passwords=None):
                 JOB.calibration = JOB.calibration_deadline = JOB.timer = (
                     JOB.progress
                 ) = None
+                JOB.jmx = {}
                 JOB.output = []
             JOB.say(
                 f"Run {index + 1}/{total} · {size} GB · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"

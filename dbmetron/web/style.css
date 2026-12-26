@@ -1636,3 +1636,29 @@ textarea::placeholder {
 #healthRows td:last-child {
   min-width: 164px;
 }
+
+#liveJmx .actions {
+  margin: 14px 0;
+  align-items: end;
+}
+#liveJmx select {
+  min-width: 185px;
+}
+#jmxStatus {
+  font-variant-numeric: tabular-nums;
+}
+#jmxPlots:empty {
+  display: none;
+}
+.jmxMissing {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+@media (max-width: 570px) {
+  #liveJmx label {
+    width: 100%;
+  }
+  #liveJmx .lineFigure svg text {
+    font-size: 15px;
+  }
+}

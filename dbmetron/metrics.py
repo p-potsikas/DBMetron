@@ -30,6 +30,16 @@ METRICS = (
     "container_cpu_cores",
     "container_ram_mib",
 )
+JMX = (
+    "gc_count",
+    "gc_ms",
+    "pending_compactions",
+    "compactions",
+    "compacted_mib",
+    "storage_mib",
+    "storage_ram_pct",
+)
+LIVE_POINTS = 120
 EXTRA = (
     "disk_read_mb_s",
     "disk_write_mb_s",
@@ -249,6 +259,32 @@ class Stream:
                 pass
 
 
+def keep_jmx(job, row):
+    """Called under the job lock. Retain the Load window across the Run monitor restart."""
+    if row["phase"] not in ("load", "before", "transition", "after"):
+        return
+    start = row["elapsed_s"] - row["interval_s"]
+    phase = job.jmx.setdefault(row["phase"], dict(origin=start, hosts={}))
+    phase["origin"] = min(phase["origin"], start)
+    points = phase["hosts"].setdefault(row["node"], deque(maxlen=LIVE_POINTS))
+    points.append([row["elapsed_s"], *(row.get(k) for k in JMX)])
+
+
+def live_jmx(job):
+    """Return a consistent, bounded snapshot using seconds since each phase started."""
+    return dict(
+        fields=JMX,
+        limit=LIVE_POINTS,
+        phases={
+            phase: {
+                node: [[round(t - data["origin"], 4), *values] for t, *values in points]
+                for node, points in data["hosts"].items()
+            }
+            for phase, data in job.jmx.items()
+        },
+    )
+
+
 class Monitor:
     """Each worker samples at fixed intervals and on queued phase changes."""
 
@@ -324,6 +360,8 @@ class Monitor:
                         self.rows.append(row)
                         with JOB.lock:
                             JOB.latest[name] = row
+                            if self.engine == "cassandra" and self.run_id == JOB.run_id:
+                                keep_jmx(JOB, row)
                             JOB.trends[name].append(
                                 {
                                     k: row.get(k)

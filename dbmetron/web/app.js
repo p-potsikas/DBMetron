@@ -2482,6 +2482,7 @@ function monitor() {
   renderProgress();
   renderCalibration();
   hostCards();
+  renderLiveJmx();
   const resourcesOnly = !!job.kind || !job.series.length;
   $("performance").hidden = $("kpis").hidden = resourcesOnly;
   $("recordPanel").hidden = busy;

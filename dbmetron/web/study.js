@@ -199,7 +199,7 @@ function runResearch(m) {
 }
 
 // Both historical traces and rate sweeps use numeric axes. Missing readings break the line.
-function lineFigure(title, series, xLabel, fixed = 0) {
+function lineFigure(title, series, xLabel, fixed = 0, xmin = 0) {
   const valid = series.filter((s) => s.values.some((pair) => Number.isFinite(pair[1])));
   if (!valid.length) return "";
   let xmax = 0,
@@ -211,7 +211,8 @@ function lineFigure(title, series, xLabel, fixed = 0) {
     }
   xmax = xmax || 1;
   ymax = ymax || 1;
-  const x = (v) => 73 + (v / xmax) * 438,
+  if (xmin >= xmax) xmin = 0;
+  const x = (v) => 73 + ((v - xmin) / (xmax - xmin)) * 438,
     y = (v) => 172 - (v / ymax) * 150;
   let svg = '<svg viewBox="0 0 540 218" role="img" aria-label="' + esc(title) + '">';
   for (const f of [0, 0.25, 0.5, 0.75, 1]) {
@@ -224,9 +225,9 @@ function lineFigure(title, series, xLabel, fixed = 0) {
       '" text-anchor="end">' +
       fmt(ymax * f, 2) +
       '</text><text x="' +
-      x(xmax * f) +
+      x(xmin + (xmax - xmin) * f) +
       '" y="191" text-anchor="middle">' +
-      fmt(xmax * f, 1) +
+      fmt(xmin + (xmax - xmin) * f, 1) +
       "</text>";
   }
   svg += '<text x="292" y="212" text-anchor="middle">' + esc(xLabel) + "</text>";
@@ -322,6 +323,115 @@ const hostNames = {
   gc_ms: "JVM collection time (ms)",
 };
 const counters = ["gc_count", "gc_ms", "compactions", "compacted_mib"];
+const jmxKeys = [
+  "gc_count",
+  "gc_ms",
+  "pending_compactions",
+  "compactions",
+  "compacted_mib",
+  "storage_mib",
+  "storage_ram_pct",
+];
+const jmxNote =
+  "GC and completed work are changes per sampling interval. Pending tasks and live SSTables are point readings. Gaps indicate missing samples.";
+function jmxFigures(sources, live = false) {
+  let html = "";
+  const firstTimes = sources.filter((s) => s.rows.length).map((s) => s.rows[0][0]);
+  const start =
+    live && firstTimes.length && sources.some((s) => s.rows.length >= job.jmx.limit)
+      ? Math.min(...firstTimes)
+      : 0;
+  for (const key of jmxKeys) {
+    const traces = sources.map(({ name, color, fields, rows }) => {
+      const idx = fields.indexOf(key);
+      const values = idx < 0 ? [] : rows.map((r) => [r[0], r[idx + 1]]);
+      const current = values.at(-1)?.[1];
+      return { color, values, name: live ? name + " · " + fmt(current, 5) : name };
+    });
+    const title = hostNames[key] + (counters.includes(key) ? " per interval" : "");
+    const plot = lineFigure(title, traces, "Seconds from phase start", 0, start);
+    if (plot) html += plot;
+  }
+  if (!html)
+    return '<p class="mut jmxMissing">No JMX readings for this selection. Use Verify all metrics in Infrastructure to check local JMX access.</p>';
+  const notes = sources.flatMap(({ name, fields, rows }) => {
+    if (!rows.length) return [name + " · No samples"];
+    const absent = jmxKeys.filter(
+      (k) => fields.indexOf(k) < 0 || rows.every((row) => !Number.isFinite(row[fields.indexOf(k) + 1])),
+    );
+    if (absent.length === jmxKeys.length) return [name + " · JMX unavailable"];
+    const gaps = jmxKeys.some(
+      (k) => !absent.includes(k) && rows.some((row) => !Number.isFinite(row[fields.indexOf(k) + 1])),
+    );
+    return [
+      absent.length && name + " · Missing " + absent.map((k) => hostNames[k]).join(", "),
+      gaps && name + " · Incomplete JMX samples",
+    ].filter(Boolean);
+  });
+  return (
+    '<p class="mut jmxMissing">' +
+    esc(jmxNote) +
+    "</p>" +
+    notes.map((n) => '<p class="warn jmxMissing">' + esc(n) + "</p>").join("") +
+    html
+  );
+}
+function renderLiveJmx() {
+  const panel = $("liveJmx"),
+    data = job.jmx,
+    phase = $("jmxPhase"),
+    node = $("jmxNode");
+  panel.hidden = !data;
+  if (!data) {
+    panel.removeAttribute("data-run");
+    $("jmxPlots").replaceChildren();
+    return;
+  }
+  const stages = ["load", "before", "transition", "after"].filter((k) => data.phases[k]);
+  const names = Object.keys(job.hosts).sort();
+  const caption = (name) => (name === job.hosts[name] ? name : name + " · " + job.hosts[name]);
+  const options = JSON.stringify([stages, job.hosts]);
+  const reset = panel.dataset.run !== job.run_id;
+  if (reset || panel.dataset.menu !== options) {
+    const prior = phase.value,
+      host = node.value;
+    panel.dataset.run = job.run_id;
+    panel.dataset.menu = options;
+    phase.innerHTML = option("", "Follow experiment") + stages.map((k) => option(k, label[k])).join("");
+    node.innerHTML = option("", "All nodes") + names.map((k) => option(k, caption(k))).join("");
+    if (!reset && stages.includes(prior)) phase.value = prior;
+    if (names.includes(host)) node.value = host;
+    phase.onchange = node.onchange = renderLiveJmx;
+  }
+  const active = phase.value || stages.at(-1);
+  const rows = data.phases[active];
+  const sources = names
+    .map((name, i) => ({
+      name: caption(name),
+      id: name,
+      color: chartColor(i),
+      fields: data.fields,
+      rows: rows[name] || [],
+    }))
+    .filter((s) => !node.value || s.id === node.value);
+  const last = Math.max(0, ...sources.map((s) => s.rows.at(-1)?.[0] || 0));
+  $("jmxStatus").textContent =
+    label[active] + " · " + fmt(last, 1) + " s" + (busy && job.phase === active ? " · Live" : "");
+  $("jmxCaption").textContent =
+    "Latest " +
+    data.limit +
+    " samples per node in the selected phase. The legend shows each node’s last reading.";
+  const stamp = JSON.stringify([
+    job.run_id,
+    active,
+    sources.map((s) => [s.id, s.rows.length, s.rows.at(-1)]),
+  ]);
+  if (reset || panel.dataset.stamp !== stamp) {
+    panel.dataset.stamp = stamp;
+    $("jmxPlots").innerHTML = jmxFigures(sources, true);
+  }
+}
+
 const levels = { p95: "p95", p99: "p99", p999: "p99.9" };
 function hostStat(key, peak = false) {
   if (counters.includes(key)) return key + "_total";
@@ -472,6 +582,7 @@ async function renderTrends(el, items, phase, host) {
       let main = "",
         extra = "";
       for (const [key, title] of Object.entries(hostNames)) {
+        if (jmxKeys.includes(key)) continue;
         const plot = lineFigure(
           title + (counters.includes(key) ? " per interval" : ""),
           curves((d) => d.hosts[ip]?.map((row) => [row[0], row[1 + d.fields.indexOf(key)]]), ip),
@@ -482,7 +593,28 @@ async function renderTrends(el, items, phase, host) {
         else extra += plot;
       }
       html += chartGroup(ip + " · CPU and RAM over time", main, true);
-      html += chartGroup(ip + " · Network, disk, storage, compaction and JVM", extra);
+      if (
+        items.some((m) => m.engine === "cassandra" && !m.kind) ||
+        data.some((d) =>
+          d.hosts[ip]?.some((r) =>
+            jmxKeys.some((k) => d.fields.includes(k) && r[d.fields.indexOf(k) + 1] != null),
+          ),
+        )
+      ) {
+        html += chartGroup(
+          ip + " · Cassandra JMX · " + label[phase],
+          jmxFigures(
+            data.map((d, i) => ({
+              name: items.length === 1 ? ip : "R" + (i + 1),
+              color: chartColor(i),
+              fields: d.fields,
+              rows: d.hosts[ip] || [],
+            })),
+          ),
+          true,
+        );
+      }
+      html += chartGroup(ip + " · Network and disk", extra);
     }
     if (!ips.length || !data.some((d) => Object.keys(d.hosts).length))
       html +=

@@ -19,7 +19,7 @@ class Job:
         self.thread = None
         self.title, self.status, self.phase, self.engine = "", "idle", "", ""
         self.log, self.series, self.latest, self.run_id = [], [], {}, None
-        self.hosts, self.errors, self.trends = {}, {}, {}
+        self.hosts, self.errors, self.trends, self.jmx = {}, {}, {}, {}
         self.kind = ""
         self.calibration = None
         self.calibration_deadline = None
@@ -84,7 +84,7 @@ class Job:
             )
             self.log, self.series, self.latest, self.run_id = [], [], {}, None
 
-            self.hosts, self.errors, self.trends = {}, {}, {}
+            self.hosts, self.errors, self.trends, self.jmx = {}, {}, {}, {}
             self.kind = ""
             self.calibration = None
             self.calibration_deadline = None
