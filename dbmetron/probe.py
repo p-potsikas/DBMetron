@@ -119,13 +119,29 @@ class Jmx:
             marker = Path("/etc/dbmetron-cassandra-container")
             if not container and marker.is_file():
                 container = marker.read_text().strip()
-            cmd = ["docker", "exec", "-i", container] if container else []
+            if container and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", container):
+                return
+            cmd = (
+                [
+                    "docker",
+                    "--host=unix:///var/run/docker.sock",
+                    "exec",
+                    "-i",
+                    container,
+                ]
+                if container
+                else []
+            )
             script = """set -eu
 d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 mkdir "$d/dbmetron"
 printf '%s' "$1" | base64 -d > "$d/dbmetron/NodeStats.class"
-java -Xms8m -Xmx48m -XX:ActiveProcessorCount=1 -cp "$d" dbmetron.NodeStats "$2"
+java_bin=java
+for candidate in /usr/lib/jvm/java-17-openjdk-*/bin/java; do
+    if [ -x "$candidate" ]; then java_bin="$candidate"; break; fi
+done
+"$java_bin" -Xms8m -Xmx48m -XX:ActiveProcessorCount=1 -cp "$d" dbmetron.NodeStats "$2"
 """
             self.p = subprocess.Popen(
                 cmd + ["sh", "-c", script, "stats", code, keyspace],
@@ -144,8 +160,11 @@ java -Xms8m -Xmx48m -XX:ActiveProcessorCount=1 -cp "$d" dbmetron.NodeStats "$2"
             self.p.stdin.flush()
             if select.select([self.p.stdout], [], [], 3)[0]:
                 line = self.p.stdout.readline().split()
-                if len(line) == 6:
-                    return {
+                if line in ([b"listener-unavailable"], [b"access-denied"]):
+                    self.close()
+                    return {"issue": line[0].decode()}
+                if len(line) == 8:
+                    result = {
                         k: int(v)
                         for k, v in zip(
                             (
@@ -160,6 +179,11 @@ java -Xms8m -Xmx48m -XX:ActiveProcessorCount=1 -cp "$d" dbmetron.NodeStats "$2"
                         )
                         if v.isdigit()
                     }
+                    if re.fullmatch(rb"[a-f0-9-]{36}", line[6]):
+                        result["host_id"] = line[6].decode()
+                    if re.fullmatch(rb"[A-Za-z0-9._+-]{1,60}", line[7]):
+                        result["version"] = line[7].decode()
+                    return result
         except (OSError, ValueError):
             pass
         self.close()

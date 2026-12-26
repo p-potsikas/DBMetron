@@ -31,6 +31,7 @@ FILES = (
     "resources.csv",
     "run.json",
     "environment.json",
+    "monitoring_validation.json",
     "ycsb.log",
     "load.log",
     "warmup.log",

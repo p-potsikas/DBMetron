@@ -327,7 +327,7 @@ def file_read(ident, path):
     return path.read_bytes()
 
 
-def backups(ident):
+def backups(ident, prefix="cassandra.yaml.dbmetron-"):
     if ident:
         items = (
             config_command(ident, "ls", "-1", str(CONFIG.parent)).decode().splitlines()
@@ -339,9 +339,7 @@ def backups(ident):
             m[1]
             for name in items
             if (
-                m := re.fullmatch(
-                    r"cassandra\.yaml\.dbmetron-(" + BACKUP_ID + r")\.bak", name
-                )
+                m := re.fullmatch(re.escape(prefix) + "(" + BACKUP_ID + r")\.bak", name)
             )
         ],
         reverse=True,
@@ -429,6 +427,133 @@ def configuration(ident, name, params):
     require(
         file_read(ident, CONFIG) == document and file_read(ident, jvm) == updated,
         "File verification failed. Review the backups on the host.",
+    )
+    return dict(target=name, backup=str(backup))
+
+
+def jmx_edit(raw):
+    """Recognize the stock local branch only. Never source the node's shell file."""
+    text = raw.decode()
+    lines = text.splitlines(keepends=True)
+    live = [l.strip() for l in lines if l.strip() and not l.lstrip().startswith("#")]
+    reason = (
+        "Unsupported JMX layout or remote policy. Review cassandra-env.sh manually."
+    )
+    defaults = ['if [ "x$LOCAL_JMX" = "x" ]; then', "LOCAL_JMX=yes", "fi"]
+    branch = 'if [ "$LOCAL_JMX" = "yes" ]; then'
+    require(
+        [l for l in live if "LOCAL_JMX" in l] == [defaults[0], defaults[1], branch],
+        reason,
+    )
+    i = live.index(defaults[0])
+    require(live[i : i + 3] == defaults, reason)
+    require(
+        not any(
+            "jmxremote.port=" in l or "java.rmi.server.hostname=" in l for l in live
+        ),
+        reason,
+    )
+    port = [i for i, l in enumerate(lines) if re.match(r"^\s*#?\s*JMX_PORT=", l)]
+    local = [i for i, l in enumerate(lines) if "cassandra.jmx.local.port" in l]
+    require(len(port) == len(local) == 1, reason)
+    j, k = port[0], local[0]
+    require(
+        re.fullmatch(r'\s*#?\s*JMX_PORT=(?:"[0-9]{1,5}"|[0-9]{1,5})\s*', lines[j]),
+        reason,
+    )
+    require(
+        re.fullmatch(
+            r'\s*#?\s*JVM_OPTS="\$JVM_OPTS -Dcassandra\.jmx\.local\.port=(?:\$JMX_PORT|[0-9]{1,5})"\s*',
+            lines[k],
+        ),
+        reason,
+    )
+    require(
+        j < k
+        and lines[k - 1].strip() == branch
+        and [l for l in live if re.search(r"\bJMX_PORT=", l)]
+        in ([], [lines[j].strip()]),
+        reason,
+    )
+    start = live.index(branch)
+    require("else" in live[start:] and "fi" in live[start:], reason)
+    alt = live.index("else", start)
+    end = live.index("fi", start)
+    require(
+        alt < end
+        and all(
+            alt < idx < end
+            for idx, l in enumerate(live)
+            if "cassandra.jmx.remote.port" in l or "jmxremote.rmi.port" in l
+        ),
+        reason,
+    )
+    if not re.fullmatch(r'\s*JMX_PORT=(?:"7199"|7199)\s*', lines[j]):
+        lines[j] = 'JMX_PORT="7199"\n'
+    if not re.fullmatch(
+        r'\s*JVM_OPTS="\$JVM_OPTS -Dcassandra\.jmx\.local\.port=(?:\$JMX_PORT|7199)"\s*',
+        lines[k],
+    ):
+        lines[k] = '  JVM_OPTS="$JVM_OPTS -Dcassandra.jmx.local.port=$JMX_PORT"\n'
+    return "".join(lines).encode()
+
+
+def jmx_configuration(ident, name, params):
+    path = CONFIG.with_name("cassandra-env.sh")
+    raw = file_read(ident, path)
+    yaml = file_read(ident, CONFIG)
+    current = revision(raw + b"\0" + yaml, ident)
+    keys = backups(ident, "cassandra-env.sh.dbmetron-jmx-")
+    action = params["action"]
+    try:
+        require(
+            not re.search(rb"(?m)^[ \t]*jmx_server_options\s*:", yaml),
+            "Cassandra manages JMX in YAML. Review the existing policy manually.",
+        )
+        new = jmx_edit(raw)
+    except Refused as exc:
+        if action != "jmx_plan":
+            raise
+        return dict(
+            target=name,
+            revision=current,
+            backups=keys,
+            change=False,
+            blocked=True,
+            message=str(exc),
+        )
+    if action == "jmx_plan":
+        return dict(
+            target=name,
+            revision=current,
+            backups=keys,
+            change=raw != new,
+            blocked=False,
+            message="Enable the stock local JMX branch on port 7199 in cassandra-env.sh."
+            if raw != new
+            else "The local branch already selects port 7199. Verify live metrics. Check runtime overrides, authentication and TLS if verification fails.",
+        )
+    require(
+        params.get("revision") == current, "Configuration changed. Review JMX again."
+    )
+    if action == "jmx_restore":
+        key = params["backup_id"]
+        require(re.fullmatch(BACKUP_ID, key) and key in keys, "Unknown JMX backup.")
+        saved = file_read(
+            ident, path.with_name(path.name + ".dbmetron-jmx-" + key + ".bak")
+        )
+        # Only undo recognized edits. Never restore unrelated shell commands or settings.
+        require(
+            jmx_edit(saved) == new,
+            "Other settings have changed. Review this backup on the node.",
+        )
+        new = saved
+    require(raw != new, "The JMX configuration is unchanged.")
+    backup = path.with_name(path.name + ".dbmetron-jmx-" + str(time.time_ns()) + ".bak")
+    paired_write(ident, path, raw, new, backup)
+    require(
+        file_read(ident, path) == new,
+        "JMX write verification failed. Review the backup.",
     )
     return dict(target=name, backup=str(backup))
 
@@ -702,6 +827,8 @@ def main(params):
                 ident == params.get("container_id"),
                 "The Docker container changed. Check the node again.",
             )
+        if action in ("jmx_plan", "jmx_apply", "jmx_restore"):
+            return jmx_configuration(ident, name, params)
         if action in ("config", "apply", "restore"):
             return configuration(ident, name, params)
         if action in ("save", "settings"):

@@ -5,7 +5,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from . import __version__, cold, environment, research
+from . import __version__, cold, environment, research, validation
 from .adapters import fresh
 from .job import JOB, Cancelled
 from .metrics import Monitor
@@ -418,7 +418,7 @@ def run_one(store, t, passwords=None):
     JOB.timer = RunTimer(t)
     cfg = store.config()
     db = store.db
-    nodes = [store.node(name) for name in store.state()["active"]]
+    nodes = [dict(store.node(name)) for name in store.state()["active"]]
     peer = store.node(t["node"]) if t["node"] else None
     run_id = f"{datetime.now():%Y%m%d-%H%M%S-%f}_{db.key}_{t['gb']}GB_{len(nodes)}n_{t['action']}"
     out = store.runs / run_id
@@ -472,6 +472,10 @@ def run_one(store, t, passwords=None):
     write_json(out / "run.json", meta)
     try:
         JOB.phase = "prepare"
+        strict = t.get("strict_research", False)
+        if db.key == "cassandra":
+            report = validation.check(store, nodes, meta, out)
+            JOB.checkpoint()
         environment.capture(
             store, nodes + ([peer] if t["action"] == "add" else []), meta, out
         )
@@ -515,7 +519,12 @@ def run_one(store, t, passwords=None):
                 fresh.remember(store, nodes, t["keyspace"])
             JOB.checkpoint()
             if db.key == "cassandra":
+                if strict:
+                    validation.check(store, nodes, meta, out, "before Load", report)
+                    JOB.checkpoint()
                 origin = measure_load(db, nodes, t, meta, out)
+                if strict:
+                    validation.coverage(out, meta, report, "load")
             else:
                 ycsb.load(db, nodes, t, out / "load.log")
             db.loaded(nodes)
@@ -530,7 +539,12 @@ def run_one(store, t, passwords=None):
             db.preflight(nodes, t, db.status(nodes[0]))
             for n in nodes:
                 db.tune(n, cfg["cluster"])
+        if strict:
+            validation.check(store, nodes, meta, out, "before Run", report)
+            JOB.checkpoint()
         measure(store, nodes, peer, t, meta, out, origin)
+        if strict:
+            validation.coverage(out, meta, report, "before")
         JOB.phase = "settle"
         JOB.step("Final checks", 99, 99)
         if peer:

@@ -213,12 +213,13 @@
             <span id="healthSummary" role="status"></span>
           </div>
           <p>
-            Check Cassandra and monitoring tools independently. This check is read-only. The monitoring
-            probe runs over SSH without a permanent agent.
+            Check packages and verify live readings on each node over SSH. Fix all walks through
+            supported repairs on one node at a time. Configuration changes and restarts require
+            confirmation.
           </p>
           <div class="actions">
-            <button id="inspectHosts">Check nodes</button>
-            <button id="verifyHosts">Verify monitoring</button
+            <button id="inspectHosts">Check monitoring</button>
+            <button id="verifyHosts">Verify all metrics</button
             ><button id="disconnectSSH" hidden>Disconnect SSH sessions</button>
           </div>
           <p id="nodeHelp" class="mut"></p>
@@ -483,6 +484,12 @@
           <p>
             Every experiment removes the confirmed benchmark data and loads a fresh dataset. Calibration
             uses a separate temporary keyspace.
+          </p>
+          <label class="check"><input id="strictResearch" type="checkbox" />Strict Research Mode</label>
+          <p class="mut">
+            Requires a fixed topology and SSH on every node. Block each trial before reset if any
+            required metric is unavailable. Recheck before Load and Run and reject incomplete samples. No
+            automatic changes during an experiment.
           </p>
           <label class="check"
             ><input id="coldStart" type="checkbox" />Cold start · restart Cassandra after loading</label

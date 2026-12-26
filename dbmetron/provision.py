@@ -1,6 +1,8 @@
 """Read-only SSH preflight and explicitly approved Ubuntu monitoring dependencies."""
 
+import re
 import secrets
+import shlex
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +12,36 @@ from .adapters import cassandra_admin, cassandra_check
 from .remote import sh
 from .settings import LabError
 
-PACKAGES = ("python3", "iproute2")
+HOST_PACKAGES = ("python3", "iproute2")
+PACKAGES = (*HOST_PACKAGES, "openjdk-17-jre-headless", "coreutils")
+# Run inside the selected container when Cassandra runs in Docker.
+TOOLS = r"""
+export LC_ALL=C
+java_bin=java
+for candidate in /usr/lib/jvm/java-17-openjdk-*/bin/java; do
+    if [ -x "$candidate" ]; then java_bin="$candidate"; break; fi
+done
+"$java_bin" -version 2>&1 | awk -F'"' '/version "/ {print "java=" $2; exit}'
+if command -v base64 >/dev/null && command -v mktemp >/dev/null; then echo coreutils=yes; fi
+echo tools_checked=yes
+"""
+RUNTIME = (
+    r"""
+if [ "$docker_state" = running ]; then
+  runtime_id=$(printf '%s\n' "$containers" | awk '$1=="dbmetron-cassandra" || $1=="cassbench" || $2 ~ /(^|\/)cassandra([:@]|$)/ {print $4}')
+  case "$runtime_id" in
+    *[!0-9a-f]*|"") echo ambiguous=yes ;;
+    *) docker --host=unix:///var/run/docker.sock exec "$runtime_id" sh -c """
+    + shlex.quote(TOOLS)
+    + """ 2>/dev/null ;;
+  esac
+elif [ "$native" != unknown ]; then
+"""
+    + TOOLS
+    + """
+fi
+"""
+)
 TTL = 600
 # POSIX shell keeps diagnosis available on minimal Ubuntu installations.
 HOST_CHECK = r"""
@@ -30,7 +61,11 @@ CHECKS = {"cassandra": cassandra_check}
 
 def command(engine):
     probe = CHECKS.get(engine)
-    return HOST_CHECK + (probe.CHECK if probe else "") + "\necho check=complete\n"
+    return (
+        HOST_CHECK
+        + (probe.CHECK + RUNTIME if probe else "")
+        + "\necho check=complete\n"
+    )
 
 
 CHECK = command("cassandra")
@@ -72,7 +107,7 @@ def inspect(node, engine="cassandra"):
             raise ValueError("Incomplete SSH check")
     except (OSError, ValueError, LabError) as exc:
         return dict(row, detail=diagnose(exc))
-    missing = [key for key in PACKAGES if not values.get(key)]
+    missing = [key for key in HOST_PACKAGES if not values.get(key)]
     row.update(
         ssh=True,
         database=CHECKS[engine].status(values)
@@ -96,6 +131,25 @@ def inspect(node, engine="cassandra"):
             row["kind"] = "native"
     if values.get("kernel") != "Linux":
         return dict(row, status="Unsupported", detail="Monitoring needs a Linux host.")
+    if row.get("kind"):
+        java = values.get("java", "")
+        major = re.match(r"^(\d{1,3})(?:[.+-]|$)", java)
+        row.update(
+            java=java or None,
+            java_ok=bool(major and int(major[1]) >= 17),
+            coreutils=values.get("coreutils") == "yes",
+        )
+        if values.get("ambiguous") == "yes":
+            return dict(
+                row,
+                status="Check failed",
+                detail="Multiple Cassandra containers detected. Select a dedicated host.",
+            )
+        if row["kind"] == "native" and values.get("tools_checked") == "yes":
+            if not row["java_ok"]:
+                missing.append("openjdk-17-jre-headless")
+            if not row["coreutils"]:
+                missing.append("coreutils")
     if missing:
         row["status"] = "Missing packages"
         if values.get("distro") != "ubuntu" or values.get("apt") != "yes":
@@ -114,26 +168,106 @@ def inspect(node, engine="cassandra"):
     return dict(row, status="Available")
 
 
+GROUPS = {
+    "CPU": {"cpu_pct"},
+    "RAM": {"ram_used_mib", "ram_pct", "ram_total_mib"},
+    "Network": {"rx_mbps", "tx_mbps"},
+    "Disk": {"disk_read_mb_s", "disk_write_mb_s", "disk_iops", "disk_util_pct"},
+    "JVM GC": {"gc_count", "gc_ms"},
+    "Compactions": {"compactions", "pending_compactions", "compacted_mib"},
+    "SSTables": {"storage_mib", "storage_ram_pct"},
+}
+
+
+def evaluate(node, row, sample, first, last):
+    host = last.get("host_id")
+    checks = {
+        "SSH": row["ssh"],
+        "Cassandra": bool(host)
+        and host == first.get("host_id")
+        and (not node.get("host_id") or host == node["host_id"]),
+        "Python": bool(row.get("python")),
+        "iproute2": row.get("iproute2", False),
+        "Java 17+": row.get("java_ok", False),
+        "Probe tools": row.get("coreutils", False),
+        "JMX": bool(host and first.get("host_id")),
+        **{name: fields <= sample.keys() for name, fields in GROUPS.items()},
+    }
+    problems = [k for k, v in checks.items() if not v]
+    row.update(checks=checks, passed=not problems, problems=problems, jmx_host_id=host)
+    if last.get("version"):
+        row["version"] = last["version"]
+    if (
+        row["status"] == "Verified"
+        and problems
+        and (row.get("kind") or node.get("_benchmark_keyspace"))
+    ):
+        row.update(
+            status="Incomplete", detail="Unavailable: " + ", ".join(problems) + "."
+        )
+        if first.get("issue") == "listener-unavailable":
+            row["detail"] += (
+                " No verified loopback-only listener on port 7199. Review the local JMX branch and runtime overrides."
+            )
+        elif first.get("issue") == "access-denied":
+            row["detail"] += (
+                " JMX access denied. Keep authentication and TLS enabled and review permissions."
+            )
+        elif not host:
+            row["detail"] += (
+                " Check local JMX on 127.0.0.1:7199, Java, access policy and Docker permissions."
+            )
+        elif not checks["Cassandra"]:
+            row["detail"] += " Cassandra identity does not match the connection."
+    return row
+
+
 def verify(node, container, row):
-    if row["status"] != "Available":
-        return row
     stream = None
+    if row["status"] != "Available" and not (
+        row["status"] == "Missing packages" and row.get("python") and row["iproute2"]
+    ):
+        return evaluate(node, row, {}, {}, {})
     try:
+        if row.get("kind") or container:
+            node = dict(
+                node, _benchmark_keyspace=node.get("_benchmark_keyspace", "system")
+            )
+        if row.get("kind") == "docker" and not container:
+            ident = row.get("container_id") or ""
+            if not re.fullmatch("[0-9a-f]{64}", ident):
+                raise ValueError("Invalid container identity")
+            container = ident
         stream = metrics.Stream(node, container)
         first = stream.sample()
         time.sleep(1)
-        sample = metrics.delta(first, stream.sample())
+        last = stream.sample()
+        sample = metrics.delta(first, last)
         if (
             not {"cpu_pct", "ram_used_mib", "ram_pct", "rx_mbps", "tx_mbps"}
             <= sample.keys()
         ):
             raise ValueError("Incomplete counter sample")
-        return dict(row, status="Verified", sample=sample)
+        if row["status"] == "Available":
+            row = dict(row, status="Verified")
+        return evaluate(
+            node,
+            dict(row, sample=sample),
+            sample,
+            first.get("jmx", {}),
+            last.get("jmx", {}),
+        )
     except Exception:
-        return dict(
-            row,
-            status="Probe failed",
-            detail="Check Python 3, Linux /proc access and the interface for this IP.",
+        return evaluate(
+            node,
+            dict(
+                row,
+                status="Probe failed",
+                detail="Check Python 3, Linux /proc access and the interface for this IP.",
+            ),
+            {},
+            {},
+            {},
         )
     finally:
         if stream is not None:
@@ -145,7 +279,7 @@ def install(node, container, approved, secret=None, engine="cassandra"):
     if not row["installable"] or row["missing"] != approved:
         return dict(
             row,
-            detail="The host changed. Check nodes again before installing.",
+            detail="The host changed. Run Check monitoring again before installing.",
             installable=False,
         )
     # Construct only fixed commands from server-owned package names.
@@ -239,11 +373,27 @@ class Provisioner:
             row.get("database") == "Not detected",
         ):
             raise LabError("Deployment changed. Check this node again.")
-        if action in ("install", "save", "apply", "restore", "restart"):
+        if action in (
+            "install",
+            "save",
+            "apply",
+            "restore",
+            "restart",
+            "jmx_apply",
+            "jmx_restore",
+        ):
             del self.targets[key]
             self.plan = None
         result = cassandra_admin.execute(node, store.mode, row, action, args)
-        if action in ("install", "save", "apply", "restore", "restart"):
+        if action in (
+            "install",
+            "save",
+            "apply",
+            "restore",
+            "restart",
+            "jmx_apply",
+            "jmx_restore",
+        ):
             row = inspect(node)
             self.register(store, node, row)
             result["row"] = row

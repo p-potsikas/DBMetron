@@ -169,3 +169,17 @@ The highest median throughput among counts that completed all repetitions succes
 - Repeat each condition, vary the order of experiments, and verify that the controller has enough CPU and network capacity to generate the intended load.
 
 [Back to README](../README.md) · [Adapter development guide](adapters.md)
+
+## Monitoring validation
+
+The controller creates `monitoring_validation.json` for each Cassandra trial. Its `run_id` joins to `run.json`. The top-level `passed` value covers the recorded checks only. Also check `complete` in the run metadata before including a trial in analysis.
+
+| Stage | Evidence |
+| --- | --- |
+| preflight | Two samples from every active node before reset. Local JMX reads the existing `system.local` table. |
+| before Load and before Run | Strict mode repeats the paired check against the actual benchmark table. Run verification follows any cold restart. |
+| Load samples and Run samples | Strict mode counts resource rows by node, detects missing fields and checks the monitor for interruption. Run refers to the measured baseline. |
+
+An IP connection must match the saved CQL host ID. Duplicate JMX identities fail validation. A zero delta for garbage collection, compaction, disk or network activity is valid. Disk await is undefined without completed operations, so it is excluded from mandatory fields. Optional cgroup counters are also excluded. The initial storage reading validates access and has no role in the benchmark's dataset size or throughput calculations.
+
+The validation checks instrumentation availability and completeness. It does not certify cluster health, statistical significance, workload success or experimental comparability. Use the same monitoring policy across compared runs. Sampling and starting a temporary Java process consume host resources. Preflight sampling stays outside measured YCSB windows.

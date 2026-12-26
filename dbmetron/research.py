@@ -14,6 +14,14 @@ DEFAULT_RATES = list(range(5000, 40001, 5000))
 
 
 def configure(t, data):
+    strict = data.get("strict_research", False)
+    if type(strict) is not bool:
+        raise LabError("Strict Research Mode must be true or false.")
+    if strict and t["action"] != "none":
+        raise LabError(
+            "Strict Research Mode requires a fixed topology so all nodes can be verified before reset."
+        )
+    t["strict_research"] = strict
     mode = data.get("execution_mode", "time")
     if mode not in MODES:
         raise LabError("Choose a supported benchmark execution mode.")

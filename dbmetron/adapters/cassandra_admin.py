@@ -19,6 +19,9 @@ PRIVATE = tuple(
     for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
 OPTIONS = {
+    "jmx_plan": {"kind", "sudo_password", "elevated"},
+    "jmx_apply": {"kind", "sudo_password", "confirm", "revision"},
+    "jmx_restore": {"kind", "sudo_password", "confirm", "revision", "backup_id"},
     "info": set(),
     "config": {"kind", "sudo_password", "elevated"},
     "apply": {"kind", "confirm", "sudo_password", "revision", "document", "heap"},
@@ -73,19 +76,24 @@ def validate(action, args):
         return
     if args.get("kind") not in ("native", "docker"):
         raise LabError("Choose Ubuntu or Docker.")
-    if action not in ("settings", "config") and args.get("confirm") is not True:
+    if (
+        action not in ("settings", "config", "jmx_plan")
+        and args.get("confirm") is not True
+    ):
         raise LabError("Confirm the operation for this node.")
     for key in ("network", "engine", "elevated"):
         if key in args and type(args[key]) is not bool:
             raise LabError("Invalid node option.")
     if "sudo_password" in args:
         access.password(args["sudo_password"])
-    if action in ("save", "apply", "restore"):
+    if action in ("save", "apply", "restore", "jmx_apply", "jmx_restore"):
         if not isinstance(args.get("revision"), str) or not re.fullmatch(
             "[a-f0-9]{64}", args["revision"]
         ):
             raise LabError("Reload the node settings.")
-        if action == "restore":
+        if action == "jmx_apply":
+            return
+        if action in ("restore", "jmx_restore"):
             if not isinstance(args.get("backup_id"), str) or not re.fullmatch(
                 node_agent.BACKUP_ID, args["backup_id"]
             ):
@@ -144,7 +152,7 @@ def execute(node, mode, row, action, args):
             if not re.fullmatch("[0-9a-f]{64}", ident):
                 raise LabError("Check Docker access and the container ID.")
             params["container_id"] = ident
-        if action in ("apply", "restore"):
+        if action in ("apply", "restore", "jmx_apply", "jmx_restore"):
             params.update(
                 {
                     k: args[k]
@@ -157,7 +165,7 @@ def execute(node, mode, row, action, args):
     elevated = bool(
         secret
         or args.get("elevated")
-        or (kind == "native" and action not in ("settings", "config"))
+        or (kind == "native" and action not in ("settings", "config", "jmx_plan"))
         or (kind == "docker" and (row.get("docker_root") or args.get("engine")))
     )
     secure_input = action in ("config", "apply", "restore")

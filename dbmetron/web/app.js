@@ -377,7 +377,13 @@ async function connect() {
   const connection = connectionForm();
   if (connection.ssh_user) {
     const checked = await provision("check", connection);
-    if (checked.rows.some((row) => row.status !== "Available")) {
+    if (
+      checked.rows.some(
+        (row) =>
+          row.status !== "Available" &&
+          !(row.status === "Missing packages" && row.python && row.iproute2),
+      )
+    ) {
       $("nodeSetup").scrollIntoView({ block: "center" });
       throw Error("Review SSH monitoring setup for the listed nodes, then connect again.");
     }
@@ -552,6 +558,7 @@ function prepareForm() {
   if (mode === "ip") $("before").parentElement.firstChild.textContent = "Measurement duration (s)";
   $("testDestination").hidden = mode !== "ip";
   $("startPolicy").hidden = engine !== "cassandra";
+  $("strictResearch").checked = false;
   $("coldStart").checked = false;
   $("coldPasswords").replaceChildren();
   $("coldDetail").hidden = true;
@@ -603,6 +610,7 @@ function test() {
   const fields = {
     profile: cfg.profile,
     thread_mode: $("threadMode").value,
+    strict_research: $("strictResearch").checked,
     ...executionData(),
     ...($("workload").value === "custom" ? customData() : {}),
     ...Object.fromEntries([...Object.keys(schema.test), "node"].map((k) => [k, value($(k))])),
@@ -751,7 +759,7 @@ function controls() {
       ? dirty || !saved
         ? "Save your hosts before checking them."
         : "Blank SSH port and key fields use OpenSSH defaults. Named keys must be filenames such as id_ed25519 in ~/.ssh."
-      : "Check nodes before saving a connection. Confirm new SSH fingerprints with the node administrator.";
+      : "Check monitoring before saving a connection. Confirm new SSH fingerprints with the node administrator.";
   $("inspectHosts").disabled = $("verifyHosts").disabled =
     busy || connecting || provisioning || (mode === "managed" && (dirty || !saved));
   $("packageList")
@@ -815,11 +823,11 @@ function showReview(result) {
   review = result;
   const rows = result.rows;
   const ready = rows.filter((r) => ["Verified", "Available"].includes(r.status)).length;
-  const verified = rows.filter((r) => r.status === "Verified").length;
+  const verified = rows.filter((r) => r.passed).length;
   $("healthSummary").textContent =
-    ready + " / " + rows.length + " available · " + verified + " verified";
+    ready + " / " + rows.length + " available · " + verified + " fully verified";
   $("healthRows").innerHTML = table(
-    ["Host", "SSH", schema.label, "Actions", "Monitoring", "Python", "iproute2", "OS", "Details"],
+    ["Host", "SSH", schema.label, "Actions", "Monitoring", "Runtime", "Live metrics", "Details"],
     rows.map((r) => {
       const sample = r.sample;
       return [
@@ -827,10 +835,16 @@ function showReview(result) {
         r.ssh ? "Connected" : "Failed",
         r.database,
         "",
-        r.status,
-        r.python || (r.ssh ? "Missing" : "—"),
-        r.iproute2 ? "Installed" : r.ssh ? "Missing" : "—",
-        r.os || "—",
+        r.status === "Verified" && !r.passed ? "Host only" : r.status,
+        r.ssh
+          ? [
+              r.os,
+              r.python || "Python missing",
+              r.iproute2 ? "iproute2" : "iproute2 missing",
+              ...(r.kind ? [r.java ? "Java " + r.java : "Java unavailable"] : []),
+            ].join(" · ")
+          : "—",
+        r.checks ? "" : "Awaiting verification",
         sample
           ? sample.interface +
             " · CPU " +
@@ -843,7 +857,7 @@ function showReview(result) {
             fmt(sample.tx_mbps) +
             " Mbit/s"
           : r.detail ||
-            (r.missing.length ? r.missing.join(", ") : "Use Verify monitoring to test live readings."),
+            (r.missing.length ? r.missing.join(", ") : "Use Verify all metrics to test live readings."),
       ];
     }),
   );
@@ -853,7 +867,23 @@ function showReview(result) {
       const cell = tr.cells[4];
       tr.cells[2].className = rows[i].database.startsWith("Running") ? "ok" : "warn";
       cell.className = ["Available", "Verified"].includes(rows[i].status) ? "ok" : "warn";
-      tr.cells[8].className = "wraptext";
+      tr.cells[5].className = tr.cells[7].className = "wraptext";
+      const host = rows[i];
+      if (host.checks) {
+        const list = document.createElement("div");
+        list.className = "metricChecks";
+        for (const [name, ok] of Object.entries(host.checks)) {
+          const item = document.createElement("span");
+          item.className = ok ? "ok" : "warn";
+          item.textContent = (ok ? "✓ " : "× ") + name;
+          list.append(item);
+        }
+        tr.cells[6].append(list);
+      }
+      if (host.sample && host.detail) tr.cells[7].append(" · " + host.detail);
+      if (host.version) tr.cells[2].append(" · " + host.version);
+      if (host.kind === "docker" && (!host.java_ok || !host.coreutils))
+        tr.cells[7].append(" · Check Docker access and Java 17+, base64 and mktemp in the container.");
       nodeButtons(tr, rows[i]);
     });
   $("review").hidden = !result.token;
@@ -886,7 +916,8 @@ async function provision(action, connection) {
   };
   if (action === "install") {
     const selected = selection();
-    if (!review?.token || !selected.length) throw Error("Check nodes and select eligible hosts first.");
+    if (!review?.token || !selected.length)
+      throw Error("Check monitoring and select eligible hosts first.");
     const lines = review.rows
       .filter((r) => selected.includes(r.ip))
       .map((r) => r.ip + " · " + r.missing.join(", "));
@@ -916,7 +947,7 @@ async function provision(action, connection) {
   $("nodeSetup").setAttribute("aria-busy", "true");
   $("healthSummary").textContent = {
     check: "Checking SSH access and packages…",
-    verify: "Sampling CPU, RAM and network…",
+    verify: "Sampling Linux, Cassandra and JVM counters…",
     install: "Installing and verifying selected hosts…",
   }[action];
   try {
@@ -970,6 +1001,10 @@ function nodeButtons(tr, row) {
   button("Info", "info");
   if (row.kind) {
     button("Settings", "settings");
+    button("Configure JMX", "jmx_plan");
+    button("Restore configuration", "jmx_restore");
+    if (!row.passed) button("Fix all", "fix");
+
     button("Restart", "restart", "red");
   }
   tr.cells[3].append(group);
@@ -986,6 +1021,9 @@ function openNode(row, action) {
   const kindName = row.kind === "docker" ? "Docker container" : "Ubuntu service";
   let working = false;
   const title = {
+    jmx_plan: "Configure JMX",
+    jmx_restore: "Restore configuration · JMX",
+    fix: "Fix all · Monitoring",
     info: "Node information",
     settings: "Cassandra settings",
     install: "Install Cassandra",
@@ -1038,7 +1076,7 @@ function openNode(row, action) {
     cancel.textContent = "Cancel";
   }
   async function change(operation, params, summary) {
-    const editing = ["save", "apply", "restore"].includes(operation);
+    const editing = ["save", "apply", "restore", "jmx_apply", "jmx_restore"].includes(operation);
     if (working || !confirm([summary, "Target · " + row.ip, "Continue?"].join("\n\n"))) return;
     lock(true);
     show(
@@ -1091,7 +1129,7 @@ function openNode(row, action) {
         show(e.message, true);
       } else {
         submit.hidden = true;
-        show(e.message + " Run Check nodes before retrying.", true);
+        show(e.message + " Run Check monitoring before retrying.", true);
       }
     } finally {
       if (!retry) sudo.parentElement.hidden = true;
@@ -1268,6 +1306,123 @@ function openNode(row, action) {
     }
   }
   dialog.showModal();
+  async function reviewJmx(elevated = false) {
+    lock(true);
+    show("Checking the local JMX branch and available backups…");
+    submit.hidden = true;
+    try {
+      const plan = await request("jmx_plan", { kind: row.kind, elevated });
+      const restoring = action === "jmx_restore";
+      const choice = document.createElement("select");
+      choice.id = "jmxBackup";
+      content.innerHTML =
+        "<p>" + esc(kindName) + " · " + esc(plan.target) + "</p><p>" + esc(plan.message) + "</p>";
+      if (plan.blocked) return show("Automatic changes are unavailable for this configuration.", true);
+      if (restoring) {
+        if (!plan.backups.length) return show("No JMX backups were found on this node.");
+        for (const id of plan.backups)
+          choice.add(new Option(new Date(Number(id) / 1e6).toLocaleString() + " · " + id, id));
+        const label = document.createElement("label");
+        label.textContent = "JMX configuration backup";
+        label.append(choice);
+        content.append(label);
+      } else if (!plan.change) {
+        show("No file changes required. The verification reads live counters via SSH.");
+        return primary("Verify all metrics", async () => {
+          dialog.close();
+          try {
+            await provision("verify", review.connection);
+          } catch (e) {
+            message(e.message, true);
+          }
+        });
+      }
+      const info = document.createElement("p");
+      info.className = "mut";
+      info.textContent =
+        "A backup is saved on this node before writing. Authentication, TLS and firewall rules stay unchanged. Restart is a separate step.";
+      content.append(info);
+      sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
+      show("Review the change for this node only.");
+      primary(restoring ? "Restore configuration" : "Configure JMX", () =>
+        change(
+          restoring ? "jmx_restore" : "jmx_apply",
+          { kind: row.kind, revision: plan.revision, ...(restoring ? { backup_id: choice.value } : {}) },
+          restoring
+            ? "Back up the current JMX settings and restore backup " + choice.value + "?"
+            : "Back up cassandra-env.sh and set the local JMX port to 7199?",
+        ),
+      );
+    } catch (e) {
+      show(e.message, true);
+      sudo.parentElement.hidden = false;
+      primary("Retry review with sudo", () => reviewJmx(true));
+    } finally {
+      lock(false);
+    }
+  }
+  async function fixDependencies() {
+    if (!review?.token || !row.installable)
+      return show(
+        "Run Check monitoring again. Automatic installation requires Ubuntu, APT and sudo.",
+        true,
+      );
+    if (
+      !confirm(
+        "Refresh APT metadata and install " +
+          row.missing.join(", ") +
+          " and required dependencies on " +
+          row.ip +
+          "? JMX changes require a separate review.",
+      )
+    )
+      return;
+    lock(true);
+    show("Installing dependencies and checking live readings…");
+    const sudo_passwords = sudo.value ? { [row.ip]: sudo.value } : {};
+    sudo.value = "";
+    try {
+      const { connection, token } = review;
+      const result = await api("provision/install", {
+        connection,
+        token,
+        selected: [row.ip],
+        confirm: true,
+        sudo_passwords,
+      });
+      showReview({ ...result, connection });
+      row = result.rows.find((r) => r.ip === row.ip);
+      if (row.missing.length || !row.node_token)
+        throw Error(row.detail || "Dependency installation failed.");
+      content.replaceChildren();
+      sudo.parentElement.hidden = true;
+      submit.hidden = true;
+      if (row.passed || !row.kind)
+        return show(
+          row.passed
+            ? "All metrics verified."
+            : "Dependencies installed. Check the Cassandra deployment.",
+        );
+      await reviewJmx();
+    } catch (e) {
+      show(e.message, true);
+      submit.hidden = true;
+    } finally {
+      lock(false);
+    }
+  }
+  if (["jmx_plan", "jmx_restore", "fix"].includes(action)) {
+    if (action === "fix" && row.missing.length) {
+      content.textContent =
+        "Install " +
+        row.missing.join(", ") +
+        " on this host, verify the metrics and review any remaining JMX changes.";
+      sudo.parentElement.hidden = false;
+      primary("Install and check", fixDependencies);
+    } else if (!row.python) show("Install Python 3 before reviewing the JMX settings.", true);
+    else reviewJmx();
+    return;
+  }
   if (action === "info" || action === "settings") {
     load();
     return;
@@ -2000,6 +2155,9 @@ function bindActions() {
     const warning = [
       mixDescription(data) + " · " + (data.access_order || data.distribution),
       executionSummary(p.execution, data, cold),
+      data.strict_research
+        ? "Strict Research Mode · Verify every node before resetting data."
+        : "Standard monitoring · Missing metrics will be reported.",
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
       manual
         ? "Manual mode · " +
@@ -2380,6 +2538,7 @@ function historyItem(m) {
   const state = m.complete
     ? Object.keys(warn).length ||
       Object.keys(r.load_warnings || {}).length ||
+      r.monitoring_validation?.passed === false ||
       r.instrumentation_notes?.length
       ? "Partial metrics"
       : "Completed"
@@ -2495,6 +2654,17 @@ function historyItem(m) {
       " benchmark threads · " +
       (t.cold_start ? "Cold start" : "Standard start") +
       "</p>";
+  if (r.monitoring_validation) {
+    const v = r.monitoring_validation;
+    html +=
+      "<h3>" +
+      (v.strict ? "Strict Research Mode" : "Monitoring preflight") +
+      "</h3><p class='" +
+      (v.passed ? "ok" : "warn") +
+      "'>" +
+      (v.passed ? "Monitoring checks passed" : esc(v.failures.join(" · "))) +
+      "</p>";
+  }
   if (m.calibration) {
     const c = m.calibration;
     if (c.complete || c.result?.selection)

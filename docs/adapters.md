@@ -19,6 +19,7 @@ All paths in this table are relative to the `dbmetron/` Python package.
 | `job.py`, `remote.py`, `cluster.py` | Single-job scheduling, SSH commands, and cluster operations |
 | `experiment.py` | Measurement phases, topology changes, run identifiers, and exports |
 | `workloads/ycsb.py` | Workload generation, process management, interval parsing, and phase statistics |
+| `validation.py` | Trial preflight, strict gates and per-stage monitoring evidence |
 | `probe.py`, `metrics.py` | Linux and cgroup v2 counters, sample differences, and time-weighted summaries |
 
 ## Database selection
@@ -132,3 +133,9 @@ Node mutations require `confirm: true`, consume the reviewed node token, and ret
 Use `execution_mode="coverage"` with `workload="C"`, integer `gb`, `dataset_passes` (1–30), `access_order` (`random` or `sequential`) and `coverage_seed` (0–2,147,483,647). For `size_sweep`, include `dataset_sizes` and choose `size_protocol` of `coverage` (default) or `time`. Preview settings with `POST /api/plan`. Obtain operator approval and echo the complete returned `execution` as `confirm_series` for multi-run plans. All existing reset, calibration and restart checks apply.
 
 Use `phase=load` for inserts and `phase=before` for the baseline. Add `detail=all` to the trends endpoint for the host column list, extended samples and YCSB traces. Series points have a `gb` or `target` coordinate according to `study.axis`, with Load statistics under `load` and Run statistics under `metrics`.
+
+### Cassandra monitoring lifecycle
+
+`research.configure` validates the boolean `strict_research` option for both planning and execution. Each Cassandra trial calls `validation.check` before any reset. The preflight uses `provision.verify` with the same SSH transport, Java class and paired counters as the experiment. Keep Cassandra table naming and JMX identities specific to this engine. Future adapters should define their own readiness criteria and storage scope.
+
+Node maintenance operations are separate from the trial pipeline. The controller binds `jmx_plan`, `jmx_apply` and `jmx_restore` to a reviewed SSH target. Only a revision and a validated backup ID can select file changes. The node agent owns the path and transformation. No experiment invokes the repair functions.

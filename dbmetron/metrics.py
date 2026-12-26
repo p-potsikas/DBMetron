@@ -180,7 +180,14 @@ def summarize(rows):
 
 class Stream:
     def __init__(self, node, container):
-        args = ["python3", "-u", "-c", PROBE, node["ip"], container]
+        args = [
+            "python3",
+            "-u",
+            "-c",
+            PROBE,
+            node["ip"],
+            node.get("_probe_container") or container,
+        ]
         if node.get("_benchmark_keyspace"):
             with zipfile.ZipFile(
                 Path(__file__).parent / "workloads" / "dbmetron.jar"
