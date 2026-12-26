@@ -2,8 +2,10 @@
 
 import csv
 import math
+import re
 import secrets
 import statistics
+import time
 from datetime import datetime
 
 from . import __version__, environment
@@ -15,10 +17,29 @@ from .settings import LabError, integer, write_json
 from .workloads import ycsb
 
 DEFAULTS = dict(
-    threads=[2**n for n in range(13)], records=100000, seconds=30, repeats=5
+    threads=[2**n for n in range(13)],
+    mode="standard",
+    seconds=30,
+    repeats=5,
+    timeout_minutes=60,
+    saturation_pct=3,
 )
-GAIN = 0.03
+MODES = {"fast": 15, "standard": 30, "research": 60}
 PATIENCE = 3
+
+
+class BudgetExpired(LabError):
+    """Stop the complete sweep, even if an earlier count was eligible."""
+
+
+def remaining(deadline):
+    JOB.checkpoint()
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise BudgetExpired(
+            "Calibration timed out. Partial results were saved. Increase the total timeout or reduce the search range."
+        )
+    return left
 
 
 def validate(store, data):
@@ -27,28 +48,54 @@ def validate(store, data):
     if data.get("action", "none") != "none":
         raise LabError("Choose a fixed topology for calibration.")
     t = store.test(data)
-    return {**t, "target": 0}, settings(data.get("calibration"))
+    return {**t, "target": 0}, settings(data.get("calibration"), gb=t.get("gb", 1))
 
 
-def settings(options, automatic=False):
+def settings(options, automatic=False, *, gb=1):
     if not isinstance(options, dict):
         raise LabError("Review calibration settings.")
-    raw = options.get("threads")
+    mode = options.get("mode", "legacy" if "records" in options else "standard")
+    if "mode" in options and (not isinstance(mode, str) or mode not in MODES):
+        raise LabError("Choose Fast, Standard or Research calibration.")
+    raw = options.get("threads", DEFAULTS["threads"])
     if not isinstance(raw, list) or not 2 <= len(raw) <= 13:
         raise LabError("Enter 2 to 13 thread counts.")
     counts = sorted(integer(n, 1, 4096, "Thread count") for n in raw)
     if len(set(counts)) != len(counts):
         raise LabError("Each thread count must be different.")
-    if automatic and options.get("repeats") != 5:
+    repeats = integer(options.get("repeats", 5), 1, 5, "Repetitions")
+    if automatic and repeats != 5:
         raise LabError("Experiments require five samples per count.")
-    records = integer(options.get("records"), 1000, 10000000, "Sample records")
+    if mode == "legacy":
+        records = integer(options["records"], 1000, 10_000_000, "Sample records")
+    else:
+        records = {"fast": 100000, "standard": gb * 100000, "research": gb * 1000000}[
+            mode
+        ]
     if records < counts[-1]:
         raise LabError("Choose at least one load record per thread.")
+    pct = str(options.get("saturation_pct", 3))
+    if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9])?", pct) or not 0.1 <= float(pct) <= 100:
+        raise LabError(
+            "Enter a saturation percentage between 0.1 and 100 with at most one decimal place."
+        )
+    lo, hi = (60, 120) if mode == "research" else (5, 600)
+    seconds = integer(
+        options.get("seconds", MODES.get(mode, 30)), lo, hi, "Benchmark duration"
+    )
     return dict(
+        mode=mode,
         threads=counts,
         records=records,
-        seconds=integer(options.get("seconds"), 5, 600, "Benchmark duration"),
-        repeats=integer(options.get("repeats"), 1, 5, "Repetitions"),
+        seconds=seconds,
+        repeats=repeats,
+        timeout_minutes=integer(
+            options.get("timeout_minutes", 60),
+            1,
+            10080,
+            "Total calibration timeout (minutes)",
+        ),
+        saturation_pct=float(pct),
     )
 
 
@@ -91,7 +138,7 @@ def result(output, code, load, options):
                 )
                 for k, g in stats.items()
             )
-            or (load and count != options["records"])
+            or (load and count != options.get("insertcount", options["records"]))
             or (not load and elapsed < options["seconds"] * 0.95)
             or abs(speed * elapsed - count) > max(1, count * 0.001)
         ):
@@ -108,10 +155,15 @@ def result(output, code, load, options):
 
 
 def trial(db, nodes, test, options, load, log):
+    deadline = options["deadline"]
+    remaining(deadline)
+    trial_end = min(
+        deadline, time.monotonic() + (1800 if load else options["seconds"] + 120)
+    )
     p = ycsb.spawn(db, nodes, test, load, calibration=options)
     stats = []
     try:
-        with ycsb.lines(p, 1800 if load else options["seconds"] + 120) as stream:
+        with ycsb.lines(p, deadline=trial_end) as stream:
             for line in stream:
                 log.write(line)
                 log.flush()
@@ -119,10 +171,11 @@ def trial(db, nodes, test, options, load, log):
                     stats.append(line)
             return result("".join(stats), p.wait(), load, options)
     except TimeoutError:
+        remaining(deadline)
         return dict(ok=False, reason="Trial timed out")
 
 
-def stop_reason(scores, counts):
+def stop_reason(scores, counts, saturation_pct=3):
     """Compare successive medians against the last meaningful improvement."""
     by_count = {x["threads"]: x["ops"] for x in scores}
     reference = 0
@@ -130,13 +183,13 @@ def stop_reason(scores, counts):
     for n in counts:
         if n not in by_count:
             return f"Stopped at {n} threads after an unsuccessful trial."
-        if by_count[n] >= reference * (1 + GAIN):
+        if by_count[n] * 100 >= reference * (100 + saturation_pct):
             reference = by_count[n]
             stale = 0
         else:
             stale += 1
         if stale >= PATIENCE:
-            return f"Saturation at {n} threads · {PATIENCE} steps without a {GAIN:.0%} gain."
+            return f"Saturation at {n} threads · {PATIENCE} steps without a {saturation_pct:g}% gain."
     return ""
 
 
@@ -156,6 +209,12 @@ def rank(rows, options, phase):
 
 
 def run(store, t, opts, parent=None):
+    if "records" not in opts:
+        opts = settings(opts, automatic=parent is not None, gb=t.get("gb", 1))
+    started = time.monotonic()
+    deadline = started + 60 * opts.get("timeout_minutes", 60)
+    saturation = opts.get("saturation_pct", 3)
+    research = opts.get("mode") == "research"
     automatic = parent is not None
     if not automatic:
         JOB.kind = "calibration"
@@ -188,7 +247,7 @@ def run(store, t, opts, parent=None):
         test=test,
         options=opts,
         result=dict(trials=rows, scores=scores, stops=stops),
-        policy=dict(minimum_gain=GAIN, patience=PATIENCE),
+        policy=dict(minimum_gain=saturation / 100, patience=PATIENCE),
         status="running",
         complete=False,
         cleanup="not created",
@@ -199,7 +258,10 @@ def run(store, t, opts, parent=None):
     log_name = "calibration.log" if automatic else "ycsb.log"
 
     def publish():
+        meta["elapsed_s"] = round(time.monotonic() - started, 3)
         JOB.calibration = dict(
+            status=meta["status"],
+            elapsed_s=meta["elapsed_s"],
             active=[n["name"] for n in nodes],
             profile=store.config().get("profile"),
             options=opts,
@@ -208,6 +270,7 @@ def run(store, t, opts, parent=None):
             trials=list(rows),
             scores=scores.copy(),
             complete=meta["complete"],
+            gb=t.get("gb"),
             workload=t["workload"],
             distribution=t["distribution"],
             rf=t["rf"],
@@ -216,22 +279,36 @@ def run(store, t, opts, parent=None):
         )
         write_json(out / "run.json", parent if automatic else meta)
 
-    publish()
+    JOB.calibration_deadline = deadline
     try:
+        publish()
+        JOB.say(
+            f"{opts.get('mode', 'legacy').title()} calibration · {opts['records']:,} records · {opts.get('timeout_minutes', 60)} min limit · {saturation:g}% minimum gain"
+        )
         ycsb.preflight(db)
         if store.mode == "ip":
             db.preflight(nodes, test, None)
         else:
             db.identify(nodes)
             store.db.preflight(nodes, t, store.db.status(nodes[0]))
-        JOB.checkpoint()
+        remaining(deadline)
         with (
             session(nodes[0]) as conn,
             (out / log_name).open("w", encoding="utf-8") as log,
         ):
-            conn.execute(
-                f"CREATE KEYSPACE {keyspace} WITH replication = {{'class':'SimpleStrategy','replication_factor':{t['rf']}}}",
-                timeout=120,
+
+            def execute(sql):
+                try:
+                    conn.execute(sql, timeout=min(120, remaining(deadline)))
+                except Exception:
+                    remaining(deadline)
+                    raise
+
+            # A CREATE timeout can leave the outcome unknown. Never drop a keyspace
+            # unless Cassandra confirmed that this job created it.
+            meta["cleanup"] = "creation unconfirmed"
+            execute(
+                f"CREATE KEYSPACE {keyspace} WITH replication = {{'class':'SimpleStrategy','replication_factor':{t['rf']}}}"
             )
             meta["cleanup"] = "pending"
             JOB.say("Temporary keyspace • " + keyspace)
@@ -242,63 +319,95 @@ def run(store, t, opts, parent=None):
                     if t["compression"]
                     else "{'enabled':'false'}"
                 )
+
+                def create_table(table):
+                    execute(
+                        f"CREATE TABLE {keyspace}.{table} (y_id varchar PRIMARY KEY, {fields}) WITH compression = {compression}"
+                    )
+
+                def sample(phase, n, repeat, table, **portion):
+                    remaining(deadline)
+                    JOB.say(
+                        f"{phase.title()} · {n} threads · repetition {repeat}/{opts['repeats']}"
+                        if phase != "fill"
+                        else "Completing the shared Research dataset"
+                    )
+                    log.write(f"\n--- {phase} {n} threads, repetition {repeat} ---\n")
+                    row = dict(
+                        phase=phase,
+                        threads=n,
+                        repetition=repeat,
+                        table=table,
+                        **portion,
+                    )
+                    try:
+                        result_row = trial(
+                            db,
+                            nodes,
+                            {**test, "threads": n, "load_threads": n},
+                            {**opts, "table": table, "deadline": deadline, **portion},
+                            phase != "benchmark",
+                            log,
+                        )
+                        remaining(deadline)
+                    except BudgetExpired:
+                        rows.append(
+                            dict(**row, ok=False, reason="Total calibration timeout")
+                        )
+                        raise
+                    rows.append(dict(**row, **result_row))
+                    return result_row["ok"]
+
                 tables = {}
+                counts = opts["threads"]
+                total = len(counts) * opts["repeats"]
+                inserted = 0
+                shared = "research_data"
+                if research:
+                    create_table(shared)
                 for phase in ("load", "benchmark"):
                     JOB.phase = "tune_" + phase
                     load = phase == "load"
                     span = 25 if automatic else 49
                     offset = 0 if load else span
-                    counts = opts["threads"]
-                    width = span / (len(counts) * opts["repeats"])
+                    width = span / total
                     for i, n in enumerate(counts):
                         for repeat in range(1, opts["repeats"] + 1):
-                            JOB.checkpoint()
-                            start = offset + width * (i * opts["repeats"] + repeat - 1)
+                            remaining(deadline)
+                            index = i * opts["repeats"] + repeat - 1
+                            start = offset + width * index
+                            portion = {}
+                            if load and research:
+                                table = shared
+                                # Cumulative integer boundaries cover the full key range
+                                # even when records are not divisible by the trial count.
+                                end = opts["records"] * (index + 1) // total
+                                portion = dict(
+                                    insertstart=inserted, insertcount=end - inserted
+                                )
+                            elif load:
+                                table = f"trial_{repeat}_{n}"
+                                create_table(table)
+                            else:
+                                table = tables[scores["load"][0]["threads"]]
                             JOB.step(
                                 f"Calibrating {phase} · {n} threads · sample {repeat}/{opts['repeats']}",
                                 start,
                                 start + width,
-                                opts["records"] if load else opts["seconds"],
+                                portion.get("insertcount", opts["records"])
+                                if load
+                                else opts["seconds"],
                                 "records" if load else "seconds",
                             )
-                            if load:
-                                table = f"trial_{repeat}_{n}"
-                                conn.execute(
-                                    f"CREATE TABLE {keyspace}.{table} (y_id varchar PRIMARY KEY, {fields}) WITH compression = {compression}",
-                                    timeout=120,
-                                )
-                            else:
-                                table = tables[scores["load"][0]["threads"]]
-                            JOB.say(
-                                f"{phase.title()} · {n} threads · repetition {repeat}/{opts['repeats']}"
-                            )
-                            log.write(
-                                f"\n--- {phase} {n} threads, repetition {repeat} ---\n"
-                            )
-                            row = trial(
-                                db,
-                                nodes,
-                                {**test, "threads": n, "load_threads": n},
-                                {**opts, "table": table},
-                                load,
-                                log,
-                            )
-                            if row["ok"] and load:
+                            ok = sample(phase, n, repeat, table, **portion)
+                            if ok and load:
                                 tables[n] = table
-                            rows.append(
-                                dict(
-                                    phase=phase,
-                                    threads=n,
-                                    repetition=repeat,
-                                    table=table,
-                                    **row,
-                                )
-                            )
+                                inserted += portion.get("insertcount", 0)
                             scores[phase] = rank(rows, opts, phase)
                             publish()
-                            if not row["ok"]:
+                            if not ok:
                                 break
-                        reason = stop_reason(scores[phase], counts[: i + 1])
+                        reason = stop_reason(scores[phase], counts[: i + 1], saturation)
                         if reason:
                             stops[phase] = dict(reason=reason, skipped=counts[i + 1 :])
                             JOB.say(phase.title() + " · " + reason)
@@ -308,14 +417,40 @@ def run(store, t, opts, parent=None):
                         raise LabError(
                             f"No {phase} count completed all repetitions successfully. Check {log_name}."
                         )
-                    JOB.say(f"Best {phase} · {scores[phase][0]['threads']} threads")
+                    best = scores[phase][0]["threads"]
+                    JOB.say(f"Best {phase} · {best} threads")
+                    if load and research and inserted < opts["records"]:
+                        rest = opts["records"] - inserted
+                        JOB.step(
+                            "Completing Research dataset",
+                            span * inserted / opts["records"],
+                            span,
+                            rest,
+                            "records",
+                        )
+                        if not sample(
+                            "fill",
+                            best,
+                            0,
+                            shared,
+                            insertstart=inserted,
+                            insertcount=rest,
+                        ):
+                            raise LabError(
+                                "Could not complete the shared Research dataset."
+                            )
                     publish()
+                remaining(deadline)
+                meta["sweeps_complete"] = True
             finally:
-                JOB.step(
-                    "Removing calibration data",
-                    50 if automatic else 98,
-                    50 if automatic else 98,
+                meta["sweep_elapsed_s"] = round(time.monotonic() - started, 3)
+                JOB.calibration_deadline = None
+                position = (
+                    (50 if automatic else 98)
+                    if meta.get("sweeps_complete")
+                    else (JOB.progress or {}).get("percent", 0)
                 )
+                JOB.step("Removing calibration data", position, position)
                 try:
                     conn.execute(f"DROP KEYSPACE {keyspace}", timeout=120)
                     meta["cleanup"] = "removed"
@@ -325,6 +460,14 @@ def run(store, t, opts, parent=None):
                     raise
         JOB.checkpoint()
         meta.update(status="done", complete=True)
+    except BudgetExpired as exc:
+        meta.update(status="timed_out", error=str(exc))
+        JOB.step(
+            "Calibration timed out",
+            (JOB.progress or {}).get("percent", 0),
+            (JOB.progress or {}).get("percent", 0),
+        )
+        raise
     except Cancelled:
         meta.update(status="cancelled")
         raise
@@ -332,6 +475,7 @@ def run(store, t, opts, parent=None):
         meta.update(status="error", error=str(exc))
         raise
     finally:
+        JOB.calibration_deadline = None
         meta["finished"] = utc()
         with (out / "calibration.csv").open("w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(
@@ -341,6 +485,8 @@ def run(store, t, opts, parent=None):
                     "threads",
                     "repetition",
                     "table",
+                    "insertstart",
+                    "insertcount",
                     "ok",
                     "ops",
                     "p99_ms",

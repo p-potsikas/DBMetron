@@ -142,6 +142,11 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
         properties.update(
             recordcount=calibration["records"], table=calibration["table"]
         )
+        if load and "insertcount" in calibration:
+            properties.update(
+                insertstart=calibration["insertstart"],
+                insertcount=calibration["insertcount"],
+            )
         if not load:
             properties["maxexecutiontime"] = calibration["seconds"]
     for key, value in properties.items():
@@ -171,7 +176,7 @@ def kill(p):
 
 
 @contextmanager
-def lines(p, timeout=None):
+def lines(p, timeout=None, *, deadline=None):
     """Stream process output without blocking cancellation on a silent JVM."""
     messages = queue.SimpleQueue()
 
@@ -184,18 +189,25 @@ def lines(p, timeout=None):
 
     th = threading.Thread(target=read, daemon=True)
     th.start()
-    deadline = time.monotonic() + timeout if timeout else None
+    if timeout is not None:
+        deadline = time.monotonic() + timeout
 
     def receive():
         while True:
             JOB.checkpoint()
-            if deadline and time.monotonic() > deadline:
+            remaining = 0.4 if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError
             try:
-                line = messages.get(timeout=0.4)
+                line = messages.get(timeout=min(remaining, 0.4))
             except queue.Empty:
                 continue
             if line is None:
+                while p.poll() is None:
+                    JOB.checkpoint()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError
+                    time.sleep(0.05)
                 return
             report(line)
             yield line

@@ -21,6 +21,7 @@ class Job:
         self.hosts, self.errors, self.trends = {}, {}, {}
         self.kind = ""
         self.calibration = None
+        self.calibration_deadline = None
         self.progress = None
         self.output = []
 
@@ -79,6 +80,7 @@ class Job:
             self.hosts, self.errors, self.trends = {}, {}, {}
             self.kind = ""
             self.calibration = None
+            self.calibration_deadline = None
             self.progress = None
             self.output = []
 

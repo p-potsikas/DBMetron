@@ -268,25 +268,33 @@
         <section id="calibrationPanel">
           <h2>Automatic thread calibration</h2>
           <p>
-            Every experiment tests five samples per count, saves the best load and benchmark settings,
-            and applies both automatically. Ranking uses median throughput without a p99 limit.
+            Each experiment takes five samples per count and selects the highest median throughput
+            separately for loading and benchmarking. There is no p99 limit.
           </p>
-          <p id="savedTune" class="notice"></p>
+          <div class="grid three calibrationModes" role="radiogroup" aria-label="Calibration mode">
+            <label
+              ><input type="radio" name="calibrationMode" value="fast" /><span
+                ><strong>Fast</strong>100 MB · 15 s default</span
+              ></label
+            >
+            <label
+              ><input type="radio" name="calibrationMode" value="standard" checked /><span
+                ><strong>Standard</strong>10% of dataset · 30 s default</span
+              ></label
+            >
+            <label
+              ><input type="radio" name="calibrationMode" value="research" /><span
+                ><strong>Research</strong>Full dataset · 60–120 s</span
+              ></label
+            >
+          </div>
+          <p id="calibrationSize" class="notice" aria-live="polite"></p>
           <label
             >Thread counts · tested in ascending order<input
               id="threadRange"
               value="1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096"
           /></label>
-          <div class="grid three">
-            <label
-              >Records per load<input
-                type="number"
-                min="1000"
-                max="10000000"
-                required
-                value="100000"
-                id="sampleRecords"
-            /></label>
+          <div class="grid">
             <label
               >Seconds per benchmark<input
                 type="number"
@@ -297,12 +305,36 @@
                 id="sampleSeconds"
             /></label>
             <label>Samples per count<input type="number" value="5" readonly id="sampleRepeats" /></label>
+            <label
+              >Total timeout (minutes)<input
+                type="number"
+                min="1"
+                max="10080"
+                step="1"
+                required
+                value="60"
+                id="calibrationTimeout"
+            /></label>
+            <label
+              >Saturation threshold (%)<input
+                type="number"
+                min="0.1"
+                max="100"
+                step="0.1"
+                required
+                value="3"
+                id="saturationPct"
+            /></label>
           </div>
+          <p id="calibrationRule" class="mut"></p>
+          <p id="calibrationWarning" class="warn" hidden></p>
           <p class="mut">
-            Each phase stops after three steps without a 3% gain or on a failed trial. High counts can
-            exhaust client resources. Calibration runs without a rate cap.
+            The timeout covers both sweeps together. If it expires, the experiment stops and partial
+            results remain available. High counts can exhaust client resources.
           </p>
-          <button id="calibrate">Run calibration only</button>
+          <div class="actions">
+            <button id="calibrate">Run calibration only</button><span class="mut" id="savedTune"></span>
+          </div>
         </section>
         <section id="startPolicy">
           <h2>Start conditions</h2>
@@ -372,7 +404,10 @@
           </p>
         </section>
         <section id="liveTune" hidden>
-          <h2>Thread calibration</h2>
+          <div class="section-title">
+            <h2>Thread calibration</h2>
+            <strong id="calibrationClock"></strong>
+          </div>
           <div id="tuneReport"></div>
           <button id="applyTune" class="primary" hidden>Apply recommended threads</button>
         </section>

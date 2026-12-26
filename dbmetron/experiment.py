@@ -178,6 +178,7 @@ def autotune(store, t, nodes, meta, out):
     settings = dict(
         **chosen,
         scope=scope(store),
+        calibration=t["calibration"],
         run_id=meta["id"],
         workload=t["workload"],
         distribution=t["distribution"],

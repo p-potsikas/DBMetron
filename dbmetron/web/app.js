@@ -454,6 +454,7 @@ function prepareForm() {
   $("coldPasswords").replaceChildren();
   $("coldDetail").hidden = true;
   if (engine === "cassandra") {
+    showCalibrationSize();
     $("reload").checked = true;
     $("reload").parentElement.hidden = true;
     for (const id of ["threads", "load_threads"]) $(id).parentElement.hidden = true;
@@ -1265,7 +1266,7 @@ function tuningReport(data) {
   if (!data) return "";
   const opts = data.options,
     scores = data.scores,
-    trials = data.trials;
+    trials = data.trials.filter((r) => r.phase !== "fill");
   const summary = [];
   for (const phase of ["load", "benchmark"]) {
     for (const n of opts.threads) {
@@ -1292,12 +1293,13 @@ function tuningReport(data) {
   }
   let html =
     '<p class="mut">' +
+    (opts.mode ? esc(modeTitle(opts.mode)) + " · " : "") +
     esc(data.workload) +
     " · " +
     esc(data.distribution) +
     " · " +
     fmt(opts.records, 0) +
-    " records per load · " +
+    (opts.mode === "research" ? " shared records · " : " records per load · ") +
     opts.seconds +
     " s per benchmark · " +
     trials.length +
@@ -1305,6 +1307,18 @@ function tuningReport(data) {
       ? " trials completed"
       : " trials of up to " + 2 * opts.repeats * opts.threads.length) +
     "</p>";
+  if (opts.timeout_minutes)
+    html +=
+      '<p class="mut">' +
+      fmt(opts.timeout_minutes, 0) +
+      " min total timeout · " +
+      fmt(opts.saturation_pct, 1) +
+      "% saturation threshold · " +
+      fmt(opts.repeats, 0) +
+      " samples per count</p>";
+  if (data.status === "timed_out")
+    html +=
+      '<p class="warn">Total calibration timeout reached. Partial results only. No settings were applied.</p>';
   for (const [phase, stop] of Object.entries(data.stops || {})) {
     html +=
       '<p class="notice">' +
@@ -1347,8 +1361,79 @@ function renderCalibration() {
   const data = job.calibration;
   $("liveTune").hidden = !data;
   if (!data) return;
+  const remaining = job.calibration_remaining_s;
+  $("calibrationClock").textContent =
+    remaining == null
+      ? data.elapsed_s != null
+        ? fmt(data.elapsed_s, 1) + " s elapsed"
+        : ""
+      : Math.floor(remaining / 60) + "m " + String(remaining % 60).padStart(2, "0") + "s remaining";
   $("tuneReport").innerHTML = tuningReport(data);
   $("applyTune").hidden = !data.complete || busy || data.automatic;
+}
+function modeTitle(value) {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+function calibrationMode() {
+  return document.querySelector('input[name="calibrationMode"]:checked').value;
+}
+function sampleSize(key, gb) {
+  return key === "fast" ? 100000 : Number(gb) * (key === "research" ? 1000000 : 100000);
+}
+function showCalibrationSize(resetDuration = false) {
+  const key = calibrationMode(),
+    seconds = $("sampleSeconds");
+  if (resetDuration) {
+    seconds.min = key === "research" ? 60 : 5;
+    seconds.max = key === "research" ? 120 : 600;
+    seconds.value = { fast: 15, standard: 30, research: 60 }[key];
+  }
+  const records = sampleSize(key, $("gb").value);
+  const runs =
+    5 *
+    $("threadRange")
+      .value.trim()
+      .split(/[,\s]+/).length;
+  const research = key === "research";
+  const size = fmt(records, 0) + " records (" + fmt(records / 1e6, 3) + " GB)";
+  $("calibrationSize").textContent = research
+    ? size + " loaded once in batches. All benchmark samples use the same table."
+    : size +
+      " per load. Up to " +
+      fmt((records * runs) / 1e6, 3) +
+      " GB of inserts before replication and overhead.";
+  const gain = $("saturationPct").value;
+  $("calibrationRule").textContent =
+    "Each sweep stops after three consecutive steps without a " +
+    gain +
+    "% gain in median throughput, or after a failed trial.";
+  const duration = (runs * Number(seconds.value)) / 60;
+  const timeout = Number($("calibrationTimeout").value);
+  $("calibrationWarning").hidden = duration < timeout;
+  $("calibrationWarning").textContent =
+    "The full benchmark sweep alone takes " +
+    fmt(duration, 1) +
+    " min before startup and loading. Increase the timeout or narrow the range if needed.";
+}
+function calibrationSummary(opts, gb) {
+  const size = sampleSize(opts.mode, gb);
+  const total = size * (opts.mode === "research" ? 1 : opts.threads.length * opts.repeats);
+  return (
+    modeTitle(opts.mode) +
+    " · " +
+    fmt(size, 0) +
+    " records" +
+    (opts.mode === "research" ? " shared across benchmarks" : " per load") +
+    " · " +
+    opts.seconds +
+    " s per benchmark · " +
+    opts.timeout_minutes +
+    " min total timeout · " +
+    opts.saturation_pct +
+    "% threshold. Up to " +
+    fmt(total / 1e6, 3) +
+    " GB of calibration inserts before replication, snapshots and overhead."
+  );
 }
 function calibrationOptions() {
   const threads = $("threadRange")
@@ -1364,11 +1449,12 @@ function calibrationOptions() {
     throw Error("Enter 2 to 13 distinct integer thread counts from 1 to 4096.");
   for (const el of $("calibrationPanel").querySelectorAll('input[type="number"]'))
     if (!el.reportValidity()) throw Error("Review calibration settings.");
-  if (Number($("sampleRecords").value) < Math.max(...threads))
-    throw Error("Choose at least one load record per thread.");
+
   return {
     threads,
-    records: Number($("sampleRecords").value),
+    mode: calibrationMode(),
+    timeout_minutes: Number($("calibrationTimeout").value),
+    saturation_pct: Number($("saturationPct").value),
     seconds: Number($("sampleSeconds").value),
     repeats: 5,
   };
@@ -1384,13 +1470,8 @@ async function calibrate() {
       [
         "Calibrate on " + job.state.active.join(", ") + "?",
         "YCSB " + t.workload + " · " + t.distribution + " · RF " + t.rf + " · " + t.cl,
-        "Up to " +
-          runs +
-          " fresh loads and " +
-          runs +
-          " unlimited-rate benchmarks. Approximately " +
-          fmt((runs * params.records) / 1e6, 3) +
-          " GB of inserts before replication, snapshots and overhead.",
+        calibrationSummary(params, t.gb),
+        "Up to " + runs + " load trials and " + runs + " unlimited-rate benchmarks.",
         "This stresses the cluster and creates and drops one temporary keyspace. Use a dedicated test cluster. The experiment dataset is preserved.",
       ].join("\n\n"),
     )
@@ -1403,6 +1484,7 @@ function applyCalibration() {
     t = test();
   if (!d?.complete || busy || dirty) throw Error("Finish calibration and save any node edits first.");
   if (
+    (d.gb != null && Number(t.gb) !== d.gb) ||
     ["workload", "distribution", "rf", "cl", "compression"].some((k) => String(d[k]) !== String(t[k])) ||
     JSON.stringify(job.state.active) !== JSON.stringify(d.active) ||
     (mode === "ip" && d.profile !== cfg.profile)
@@ -1605,6 +1687,7 @@ function bindActions() {
   };
   $("experiment").oninput = (e) => {
     if (e.target.type === "password") return;
+    if (engine === "cassandra") showCalibrationSize(e.target.name === "calibrationMode");
     targets();
     preview();
   };
@@ -1625,6 +1708,7 @@ function bindActions() {
     const runs = params.threads.length * 5;
     const warning = [
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
+      calibrationSummary(params, data.gb),
       reset.keyspaces.length
         ? "Permanently remove previous benchmark keyspaces if present · " +
           reset.keyspaces.join(", ") +
@@ -1927,9 +2011,11 @@ function historyItem(m) {
       : "Completed"
     : m.id === job.run_id && busy
       ? "Running"
-      : m.status === "cancelled"
-        ? "Cancelled"
-        : "Incomplete";
+      : m.status === "timed_out" || m.calibration?.status === "timed_out"
+        ? "Calibration timed out"
+        : m.status === "cancelled"
+          ? "Cancelled"
+          : "Incomplete";
   const action =
     t.action === "add" ? "+ " + t.node : t.action === "remove" ? "− " + t.node : "Fixed topology";
   const phases = ["observe", "before", "transition", "after"];
@@ -2026,7 +2112,7 @@ function historyItem(m) {
       "<details><summary>Automatic calibration · " +
       (t.cold_start ? "Cold start" : "Standard start") +
       "</summary>" +
-      tuningReport({ ...t, options: c.options, ...c.result, complete: c.complete }) +
+      tuningReport({ ...t, options: c.options, ...c.result, complete: c.complete, status: c.status }) +
       "<p>Calibration keyspace · " +
       esc(c.cleanup) +
       "</p></details>";
@@ -2034,7 +2120,7 @@ function historyItem(m) {
       html += "<p>" + esc(item.ip) + " · ready in " + fmt(item.seconds, 1) + " s</p>";
   }
   if (m.kind === "calibration") {
-    html += tuningReport({ ...t, options: m.options, ...r, complete: m.complete });
+    html += tuningReport({ ...t, options: m.options, ...r, complete: m.complete, status: m.status });
     html += "<p>Temporary keyspace · " + esc(m.cleanup) + "</p>";
   }
   if (t.note) html += "<p>" + esc(t.note) + "</p>";
@@ -2149,7 +2235,8 @@ async function tick() {
         " threads · YCSB " +
         saved.workload +
         " · " +
-        saved.distribution
+        saved.distribution +
+        (saved.calibration?.mode ? " · " + modeTitle(saved.calibration.mode) : "")
       : "No saved thread settings for these nodes yet.";
     if (saved) {
       $("load_threads").value = saved.load_threads;

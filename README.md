@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.9.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.10.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.9.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.9.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.10.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.10.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.9.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.10.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.9.0_all.deb
+sudo apt install ./dbmetron-installer_0.10.0_all.deb
 dbmetron-installer
 ```
 
@@ -37,7 +37,7 @@ dbmetron-installer
 4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
 5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
 
-Apache Cassandra is the only registered database in v0.9.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.10.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -58,7 +58,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.9.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.10.0.
 
 ```bash
 bash install.sh
@@ -66,7 +66,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.8.0
+### Upgrade from v0.3.0 through v0.9.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -298,7 +298,7 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 | Workload | B · 95% reads and 5% updates |
 | Request distribution | Uniform |
 | Calibration thread counts | 8, 16 for a short functional test |
-| Calibration sample | 1,000 records · 5 seconds · 5 repetitions per count |
+| Calibration sample | Fast · 100,000 records · 15 seconds · 5 repetitions per count |
 | Target throughput | 250 operations/s |
 | Replication factor / consistency | 1 / ONE |
 | Compression | Off |
@@ -333,13 +333,27 @@ Every **Run experiment** starts with a clean benchmark dataset. The controller v
 
 Every Cassandra experiment selects **Load threads** and **Benchmark threads** independently on the starting topology. The controller applies both automatically, records them in `run.json` and saves the most recent pair for the connection mode in `thread-settings.json`. The dashboard displays that pair for matching nodes. The next experiment always measures again.
 
-1. Choose the workload, distribution, replication, consistency and compression. Leave the final target at **0** for an uncapped measurement, or choose a positive rate for the experiment. Calibration always runs uncapped.
-2. Under **Automatic thread calibration**, choose 2–13 distinct counts between 1 and 4,096. Defaults double from 1 through 4,096. Set the sample size and duration. Defaults are 100,000 records per load and 30 seconds per benchmark.
-3. Each count receives **five samples**. A failed trial stops escalation in that phase and disqualifies its count. A phase with no eligible count stops the experiment. Of the eligible counts, the highest median operations per second wins. Ties favor fewer threads. p99 is reported without a threshold.
-4. The search stops after three consecutive counts without a 3% gain over the last significant improvement. For example, if throughput levels off at 16, DBMetron tests 32, 64 and 128, then skips 256 through 4,096. The two phases stop independently.
-5. Review the medians, failures and skipped counts in **Monitor** or **Results**. The highest tested median is specific to the workload and controller. Recheck with representative data before drawing performance conclusions.
+Open **Experiment → Automatic thread calibration**. Choose the workload, distribution, replication, consistency and compression. Leave the final target at **0** for an uncapped measurement, or choose a positive rate for the experiment. Calibration always runs uncapped.
 
-At the defaults a full sweep can run 65 loads and 65 benchmarks. That is up to 6.5 million inserted records before the main load. High thread counts can exhaust the controller's memory or OS thread limit. Narrow the range to fit the lab. DBMetron creates a temporary `dbmetron_tune_*` keyspace and attempts to drop it on completion, failure or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. Cassandra snapshots may retain data after a drop.
+| Mode | Calibration dataset | Seconds per benchmark | Example with 50 GB |
+| --- | --- | --- | --- |
+| **Fast** | Fixed 100,000 records per load | 15 by default | 100 MB |
+| **Standard** (default) | 10% of the experiment dataset per load | 30 by default | 5 GB |
+| **Research** | One full dataset shared by all benchmark trials | 60 by default, configurable to 120 | 50 GB |
+
+Switching mode sets its default duration. Fast and Standard accept 5–600 seconds. All sizes are logical, using 1,000 bytes per record. The panel updates the size and maximum calibration insert volume as you edit the form.
+
+- **Fast and Standard** create a fresh table for every load sample. Benchmark trials share the last table loaded by the winning count. Allow space for all trial tables. With 13 counts and five repetitions, Standard on a 50 GB dataset can write 325 GB before replication and overhead.
+- **Research** builds one full calibration table. Each load sample inserts a distinct range of keys. If the load sweep stops early, the winning count completes the remaining range. This final fill is excluded from ranking. All benchmark samples use the same table. Prior updates, caches and background compaction can affect later samples. The main experiment still starts with its own fresh dataset.
+- **Thread counts** accepts 2–13 distinct values between 1 and 4,096. Defaults double from 1 through 4,096. High counts can exhaust the controller's memory or OS thread limit. Narrow the range to fit the lab.
+- **Saturation threshold (%)** defaults to 3 and accepts 0.1–100 in steps of 0.1. Each phase stops independently after three successive counts without the requested improvement over the last qualifying median. For example, if throughput levels off at 16, DBMetron tests 32, 64 and 128 before skipping 256 through 4,096.
+- **Total timeout (minutes)** defaults to 60 and accepts 1–10,080 whole minutes. A single time budget covers calibration setup, both sweeps and any Research fill. The controller stops the active YCSB process at expiry and keeps partial reports. It does not apply partial recommendations or start the main experiment. Process shutdown and temporary keyspace cleanup can take additional time. The existing per-trial limits of 30 minutes per load and benchmark duration plus 120 seconds still apply.
+
+Each count receives **five samples** in the dashboard. A failed trial stops escalation in its phase and disqualifies its count. A phase with no eligible count stops the experiment. The highest median operations per second wins, with ties favoring fewer threads. The table reports p99 without a threshold.
+
+**Planning time.** A full Research benchmark sweep at 60 seconds takes 13 × 5 × 60 seconds, or 65 minutes, before loading and startup. Increase the timeout or narrow the search if the dashboard warns about the expected duration. **Run calibration only** preserves the current experiment dataset. **Run experiment** removes the confirmed previous data before calibration, even if calibration later times out.
+
+Follow the countdown, medians and skipped counts in **Monitor**. **Results** includes the selected mode and limits. DBMetron attempts to drop its temporary `dbmetron_tune_*` keyspace on completion, failure, timeout or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. Cassandra snapshots may retain data after a drop.
 
 ### Cold start
 

@@ -2,6 +2,7 @@
 
 import re
 import threading
+import time
 
 from flask import Flask, abort, g, jsonify, request, send_file
 
@@ -314,7 +315,9 @@ def create_app(root=DATA):
                     passwords = cold.credentials(s, b, t["reset"])
                     t["warmup"] = 0
                 t["calibration"] = calibration.settings(
-                    b.get("calibration", calibration.DEFAULTS), automatic=True
+                    b.get("calibration", calibration.DEFAULTS),
+                    automatic=True,
+                    gb=t["gb"],
                 )
             else:
                 t = s.test(b)
@@ -334,6 +337,7 @@ def create_app(root=DATA):
         s = current()
         with JOB.lock:
             visible = JOB.engine in ("", s.job_key)
+            deadline = JOB.calibration_deadline
             return jsonify(
                 title=JOB.title if visible or JOB.busy() else "",
                 status=JOB.status if visible or JOB.busy() else "idle",
@@ -344,6 +348,9 @@ def create_app(root=DATA):
                 latest=JOB.latest.copy() if visible else {},
                 kind=JOB.kind if visible else "",
                 calibration=JOB.calibration if visible else None,
+                calibration_remaining_s=max(0, round(deadline - time.monotonic()))
+                if visible and deadline
+                else None,
                 progress=JOB.progress if visible else None,
                 output=JOB.output.copy() if visible else [],
                 thread_settings=experiment.saved_threads(s),
