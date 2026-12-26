@@ -8,7 +8,7 @@ import statistics
 import time
 from datetime import datetime
 
-from . import __version__, environment
+from . import __version__, environment, reliability, validation
 from .adapters import IP_ADAPTERS
 from .adapters.cassandra_ip import session
 from .experiment import utc
@@ -27,6 +27,7 @@ DEFAULTS = dict(
 )
 MODES = {"fast": 15, "standard": 30, "research": 60}
 PATIENCE = 3
+CHECKS = {"load": "stability", "benchmark": "benchmark_stability"}
 
 
 class BudgetExpired(LabError):
@@ -47,7 +48,12 @@ def validate(store, data):
     if data.get("action", "none") != "none":
         raise LabError("Choose a fixed topology for calibration.")
     t = store.test(data)
-    return {**t, "target": 0}, settings(data.get("calibration"), gb=t.get("gb", 1))
+    strict = data.get("strict_research", False)
+    if type(strict) is not bool:
+        raise LabError("Strict Research Mode must be true or false.")
+    return {**t, "target": 0, "strict_research": strict}, settings(
+        data.get("calibration"), gb=t.get("gb", 1)
+    )
 
 
 def settings(options, automatic=False, *, gb=1):
@@ -82,7 +88,14 @@ def settings(options, automatic=False, *, gb=1):
     seconds = integer(
         options.get("seconds", MODES.get(mode, 30)), lo, hi, "Benchmark duration"
     )
+    sustainable = options.get("sustainable", False)
+    if type(sustainable) is not bool:
+        raise LabError("Sustainable calibration must be true or false.")
     return dict(
+        sustainable=sustainable,
+        stability_seconds=integer(
+            options.get("stability_seconds", 60), 15, 300, "Stability duration"
+        ),
         mode=mode,
         threads=counts,
         records=records,
@@ -164,6 +177,36 @@ def result(output, code, load, options):
         return dict(ok=False, reason="YCSB errors or incomplete trial")
 
 
+def stability(row, intervals, options):
+    """Exclude partial tails. Detect sustained decay relative to the initial write rate."""
+    if not row["ok"]:
+        return row
+    full_dataset = options.get(
+        "full_dataset", options["records"] == options.get("dataset_records")
+    )
+    if row["elapsed_s"] < options["stability_seconds"] and not full_dataset:
+        return dict(row, ok=False, reason="Too short to verify sustained throughput")
+    if intervals and (
+        min(intervals) <= 0 or not all(math.isfinite(v) for v in intervals)
+    ):
+        return dict(row, ok=False, reason="Stalled or invalid throughput interval")
+    if len(intervals) >= 3:
+        if len(intervals) >= 4:
+            intervals = intervals[1:]
+        n = max(1, len(intervals) // 3)
+        first = statistics.median(intervals[:n])
+        last = statistics.median(intervals[-n:])
+        row.update(early_ops=round(first, 2), late_ops=round(last, 2))
+        if last < 0.8 * first:
+            row.update(
+                ok=False,
+                reason="Late throughput below 80% of initial rate",
+            )
+    elif not full_dataset:
+        row.update(ok=False, reason="Insufficient full intervals")
+    return row
+
+
 def trial(db, nodes, test, options, load, log):
     deadline = options["deadline"]
     remaining(deadline)
@@ -172,14 +215,33 @@ def trial(db, nodes, test, options, load, log):
     )
     p = ycsb.spawn(db, nodes, test, load, calibration=options)
     stats = []
+    intervals = []
+    exceptions = set()
+    previous = 0
     try:
         with ycsb.lines(p, deadline=trial_end) as stream:
             for line in stream:
                 log.write(line)
+                if line.startswith("DBMETRON_DRIVER "):
+                    exceptions.update(re.findall(r"\b\w+(?:Exception|Error)\b", line))
                 log.flush()
+                if options.get("stability_trial") and (
+                    match := ycsb.STATUS.match(line)
+                ):
+                    sec = int(match[1])
+                    if sec - previous >= ycsb.INTERVAL:
+                        intervals.append(float(match[3].replace(",", "")))
+                    previous = sec
                 if line.startswith("[") and "], " in line:
                     stats.append(line)
-            return result("".join(stats), p.wait(), load, options)
+            row = result("".join(stats), p.wait(), load, options)
+            if exceptions:
+                row.update(ok=False, reason="Driver · " + ", ".join(sorted(exceptions)))
+            return (
+                stability(row, intervals, options)
+                if options.get("stability_trial")
+                else row
+            )
     except TimeoutError:
         remaining(deadline)
         return dict(ok=False, reason="Trial timed out")
@@ -207,6 +269,14 @@ def rank(rows, options, phase, *, partial=False):
     scores = []
     for n in options["threads"]:
         group = [r for r in rows if r["phase"] == phase and r["threads"] == n]
+        if any(
+            r["phase"] == CHECKS[phase]
+            and r["threads"] == n
+            and not r["ok"]
+            and r.get("reason") != "Total calibration timeout"
+            for r in rows
+        ):
+            continue
         if partial:
             # An interrupted sample has no measurement. A real failure still disqualifies its count.
             group = [r for r in group if r.get("reason") != "Total calibration timeout"]
@@ -312,12 +382,25 @@ def run(store, t, opts, parent=None):
         )
         write_json(out / "run.json", parent if automatic else meta)
 
+    marks = {}
     JOB.calibration_deadline = deadline
     try:
         publish()
         JOB.say(
             f"{opts.get('mode', 'legacy').title()} calibration · {opts['records']:,} records · {opts.get('timeout_minutes', 60)} min limit · {saturation:g}% minimum gain"
         )
+        context = parent if automatic else meta
+        if not automatic and "gb" in t and "cluster" in store.config():
+            meta["measurement"] = dict(
+                host_monitoring=store.mode == "managed"
+                or bool(store.config()["cluster"].get("ssh_user"))
+            )
+            report = validation.check(store, nodes, meta, out)
+            reliability.space(meta, report, "Calibration", opts, standalone=True)
+        budget = reliability.record_budget(context)
+        monitored = context.get("measurement", {}).get("host_monitoring", False)
+        if monitored:
+            marks = reliability.cursors(nodes, store.db.container, True)
         ycsb.preflight(db)
         if store.mode == "ip":
             db.preflight(nodes, test, None)
@@ -359,9 +442,28 @@ def run(store, t, opts, parent=None):
                     )
 
                 def sample(phase, n, repeat, table, **portion):
+                    nonlocal budget
                     remaining(deadline)
+                    is_load = phase not in ("benchmark", "benchmark_stability")
+                    if is_load:
+                        amount = portion.get("insertcount", opts["records"])
+                        if amount > budget:
+                            current = validation.check(
+                                store, nodes, context, out, "calibration capacity"
+                            )
+                            reliability.space(
+                                context,
+                                current,
+                                "During calibration",
+                                next_records=amount,
+                            )
+                            budget = reliability.record_budget(context)
+                            remaining(deadline)
+                        budget -= amount
                     JOB.say(
                         f"{phase.title()} · {n} threads · repetition {repeat}/{opts['repeats']}"
+                        if phase in ("load", "benchmark")
+                        else f"Sustained {phase.split('_')[0] if phase != 'stability' else 'load'} check · {n} threads"
                         if phase != "fill"
                         else "Completing the shared Research dataset"
                     )
@@ -375,13 +477,31 @@ def run(store, t, opts, parent=None):
                         table=table,
                         **portion,
                     )
+                    trial_options = {
+                        **opts,
+                        "table": table,
+                        "deadline": deadline,
+                        **portion,
+                    }
+                    if phase == "benchmark_stability":
+                        trial_options.update(
+                            seconds=max(opts["seconds"], opts["stability_seconds"]),
+                            stability_trial=True,
+                            full_dataset=False,
+                        )
+                    if phase == "stability":
+                        trial_options.update(
+                            records=portion["insertcount"],
+                            stability_trial=True,
+                            dataset_records=t["gb"] * 1000000,
+                        )
                     try:
                         result_row = trial(
                             db,
                             nodes,
                             {**test, "threads": n, "load_threads": n},
-                            {**opts, "table": table, "deadline": deadline, **portion},
-                            phase != "benchmark",
+                            trial_options,
+                            is_load,
                             log,
                         )
                         remaining(deadline)
@@ -452,6 +572,62 @@ def run(store, t, opts, parent=None):
                         raise LabError(
                             f"No {phase} count completed all repetitions successfully. Check {log_name}."
                         )
+                    if opts.get("sustainable"):
+                        candidates = scores[phase][:3]
+                        for candidate in candidates:
+                            n = candidate["threads"]
+                            if load:
+                                volume = min(
+                                    t["gb"] * 1000000,
+                                    max(
+                                        n,
+                                        math.ceil(
+                                            candidate["ops"]
+                                            * opts["stability_seconds"]
+                                            * 1.35
+                                        ),
+                                    ),
+                                )
+                                table = f"stability_{n}"
+                                create_table(table)
+                                JOB.step(
+                                    f"Sustained Load check · {n} threads",
+                                    span,
+                                    span,
+                                    volume,
+                                    "records",
+                                )
+                                ok = sample(
+                                    CHECKS[phase],
+                                    n,
+                                    1,
+                                    table,
+                                    insertstart=0,
+                                    insertcount=volume,
+                                )
+                            else:
+                                table = tables[scores["load"][0]["threads"]]
+                                JOB.step(
+                                    f"Sustained Benchmark check · {n} threads",
+                                    span * 2,
+                                    span * 2,
+                                    max(opts["seconds"], opts["stability_seconds"]),
+                                    "seconds",
+                                )
+                                ok = sample(CHECKS[phase], n, 1, table)
+                            scores[phase] = rank(rows, opts, phase)
+                            if ok:
+                                meta["result"][f"verified_{phase}_threads"] = n
+                            publish()
+                            if ok:
+                                break
+                            JOB.say(
+                                f"Rejected {n} {phase} threads · {rows[-1]['reason']}"
+                            )
+                        else:
+                            raise LabError(
+                                f"No candidate passed the sustained {phase} check. Inspect calibration results and try lower counts."
+                            )
                     best = scores[phase][0]["threads"]
                     JOB.say(f"Best {phase} · {best} threads")
                     if load and research and inserted < opts["records"]:
@@ -506,6 +682,22 @@ def run(store, t, opts, parent=None):
         for phase in ("load", "benchmark"):
             scores[phase] = rank(rows, opts, phase, partial=True)
         chosen = selection(scores, t)
+        if opts.get("sustainable"):
+            for phase, check in CHECKS.items():
+                if not scores[phase] and any(
+                    r["phase"] == check
+                    and r.get("reason") != "Total calibration timeout"
+                    for r in rows
+                ):
+                    meta.update(
+                        status="error",
+                        error=f"All completed {phase} candidates failed the stability check.",
+                    )
+                    raise LabError(meta["error"]) from None
+                if not meta["result"].get(f"verified_{phase}_threads"):
+                    note = f"Time limit reached. Sustained {phase} throughput is unverified."
+                    meta.setdefault("stability_notes", []).append(note)
+                    JOB.say(note)
         meta.update(status="timed_out")
         meta["result"]["selection"] = chosen
         JOB.say("Calibration time limit reached. Retaining completed measurements.")
@@ -527,6 +719,18 @@ def run(store, t, opts, parent=None):
     finally:
         JOB.calibration_deadline = None
         meta["finished"] = utc()
+        if (
+            marks
+            and meta["status"] != "cancelled"
+            and any(not row["ok"] for row in rows)
+        ):
+            meta["result"]["log_review"] = [
+                dict(
+                    name=n["name"],
+                    **reliability.review_log(n, store.db.container, marks, True),
+                )
+                for n in nodes
+            ]
         with (out / "calibration.csv").open("w", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(
                 file,
@@ -542,6 +746,8 @@ def run(store, t, opts, parent=None):
                     "p99_ms",
                     "operations",
                     "elapsed_s",
+                    "early_ops",
+                    "late_ops",
                     "reason",
                 ),
             )

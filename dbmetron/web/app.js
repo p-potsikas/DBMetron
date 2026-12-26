@@ -559,6 +559,8 @@ function prepareForm() {
   $("testDestination").hidden = mode !== "ip";
   $("startPolicy").hidden = engine !== "cassandra";
   $("strictResearch").checked = false;
+  $("loadRecovery").checked = false;
+  reliabilityControls();
   $("coldStart").checked = false;
   $("coldPasswords").replaceChildren();
   $("coldDetail").hidden = true;
@@ -592,6 +594,17 @@ function targets() {
   $("node").disabled = !list.length;
   $("after").disabled = action === "none";
 }
+function reliabilityControls() {
+  const strict = $("strictResearch").checked;
+  if (strict) $("loadRecovery").checked = false;
+  $("loadRecovery").disabled = strict;
+  $("recoveryInfo").textContent = strict
+    ? "Locked by Strict Research Mode. Failed attempts stop the series."
+    : "On eligible insert failures, preserve the attempt, remove its incomplete benchmark data and reload from scratch with half as many Load threads. Up to two retries. Benchmark threads stay fixed.";
+  const enabled = $("sustainable").checked;
+  $("stabilitySeconds").disabled = !enabled;
+  $("stabilityPanel").hidden = $("stabilityInfo").hidden = !enabled;
+}
 function threadControls() {
   const manual = $("threadMode").value === "manual";
   $("calibrationPanel").hidden = engine !== "cassandra" || manual;
@@ -611,6 +624,7 @@ function test() {
     profile: cfg.profile,
     thread_mode: $("threadMode").value,
     strict_research: $("strictResearch").checked,
+    load_recovery: $("loadRecovery").checked && !$("strictResearch").checked,
     ...executionData(),
     ...($("workload").value === "custom" ? customData() : {}),
     ...Object.fromEntries([...Object.keys(schema.test), "node"].map((k) => [k, value($(k))])),
@@ -855,7 +869,10 @@ function showReview(result) {
             fmt(sample.rx_mbps) +
             " / TX " +
             fmt(sample.tx_mbps) +
-            " Mbit/s"
+            " Mbit/s" +
+            (r.data_free_bytes == null
+              ? ""
+              : " · Data volume free " + fmt(r.data_free_bytes / 1e9, 2) + " GB")
           : r.detail ||
             (r.missing.length ? r.missing.join(", ") : "Use Verify all metrics to test live readings."),
       ];
@@ -1737,7 +1754,8 @@ function tuningReport(data, live = null) {
   if (!data) return "";
   const opts = data.options,
     scores = data.scores,
-    trials = data.trials.filter((r) => r.phase !== "fill");
+    trials = data.trials.filter((r) => ["load", "benchmark"].includes(r.phase)),
+    stable = data.trials.filter((r) => ["stability", "benchmark_stability"].includes(r.phase));
   const summary = [],
     points = [];
   for (const phase of ["load", "benchmark"]) {
@@ -1752,6 +1770,9 @@ function tuningReport(data, live = null) {
         ? (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2
         : null;
       const winner = best && best === scores[phase][0];
+      const check = stable.find(
+        (r) => r.threads === n && r.phase === (phase === "load" ? "stability" : "benchmark_stability"),
+      );
       if (median != null)
         points.push({
           phase,
@@ -1769,13 +1790,19 @@ function tuningReport(data, live = null) {
         good.length ? fmt(Math.max(...good.map((r) => r.p99_ms))) : "—",
         failures
           ? failures + " failed"
-          : winner
-            ? "Highest median"
-            : best
-              ? "Eligible"
-              : data.status === "timed_out"
-                ? "Interrupted"
-                : "Pending",
+          : check && !check.ok
+            ? check.reason === "Total calibration timeout"
+              ? "Unverified"
+              : "Unstable"
+            : winner
+              ? check?.ok
+                ? "Verified"
+                : "Highest median"
+              : best
+                ? "Eligible"
+                : data.status === "timed_out"
+                  ? "Interrupted"
+                  : "Pending",
       ]);
     }
   }
@@ -1805,6 +1832,36 @@ function tuningReport(data, live = null) {
       fmt(opts.repeats, 0) +
       " samples per count</p>";
   html += throughputPlot(opts.threads, points, live);
+  if (stable.length)
+    html +=
+      "<h3>Sustained throughput checks</h3>" +
+      table(
+        [
+          "Phase",
+          "Threads",
+          "Records requested",
+          "Duration (s)",
+          "Early ops/s",
+          "Late ops/s",
+          "Outcome",
+        ],
+        stable.map((row) => [
+          row.phase === "stability" ? "Load" : "Benchmark",
+          row.threads,
+          fmt(row.insertcount, 0),
+          fmt(row.elapsed_s, 1),
+          fmt(row.early_ops, 1),
+          fmt(row.late_ops, 1),
+          row.ok
+            ? row.phase === "stability" && row.elapsed_s < opts.stability_seconds
+              ? "Full dataset completed"
+              : "Passed"
+            : row.reason,
+        ]),
+      );
+  if (opts.sustainable && data.status === "timed_out" && stable.filter((r) => r.ok).length < 2)
+    html +=
+      '<p class="warn">Time limit reached before both stability checks passed. Review unverified counts.</p>';
   if (data.status === "timed_out") {
     html +=
       '<p class="warn">' +
@@ -1858,6 +1915,19 @@ function tuningReport(data, live = null) {
       html +=
         '<p class="mut">A winner is at the upper end of the range. Test higher counts before drawing a conclusion.</p>';
   }
+  if (data.log_review?.length)
+    html +=
+      "<h3>Cassandra log during calibration</h3>" +
+      table(
+        ["Node", "Log", "Events"],
+        data.log_review.map((r) => [
+          r.name,
+          r.status,
+          Object.entries(r.events)
+            .map(([k, v]) => k + " × " + v.count)
+            .join(" · ") || "—",
+        ]),
+      );
   if (summary.length)
     html += table(["Phase", "Threads", "Trials", "Median ops/s", "Worst p99 (ms)", "Result"], summary);
   return html;
@@ -1916,7 +1986,9 @@ function showCalibrationSize(resetDuration = false) {
     "Each sweep stops after three consecutive steps without a " +
     gain +
     "% gain in median throughput, or after a failed trial.";
-  const duration = (runs * Number(seconds.value)) / 60;
+  const stability = $("sustainable").checked ? Number($("stabilitySeconds").value) : 0;
+  const duration =
+    (runs * Number(seconds.value) + (stability ? Math.max(stability, Number(seconds.value)) : 0)) / 60;
   const timeout = Number($("calibrationTimeout").value);
   $("calibrationWarning").hidden = duration < timeout;
   $("calibrationWarning").textContent =
@@ -1941,7 +2013,14 @@ function calibrationSummary(opts, gb) {
     opts.saturation_pct +
     "% threshold. Up to " +
     fmt(total / 1e6, 3) +
-    " GB of calibration inserts before replication, snapshots and overhead."
+    " GB of calibration inserts before replication, snapshots and overhead." +
+    (opts.sustainable
+      ? " Additional sustained checks target " +
+        opts.stability_seconds +
+        " s each and may write up to " +
+        Math.min(3, opts.threads.length) * gb +
+        " GB combined."
+      : "")
   );
 }
 function calibrationOptions() {
@@ -1962,6 +2041,8 @@ function calibrationOptions() {
   return {
     threads,
     mode: calibrationMode(),
+    sustainable: $("sustainable").checked,
+    stability_seconds: $("sustainable").checked ? Number($("stabilitySeconds").value) : 60,
     timeout_minutes: Number($("calibrationTimeout").value),
     saturation_pct: Number($("saturationPct").value),
     seconds: Number($("sampleSeconds").value),
@@ -2213,6 +2294,7 @@ function bindActions() {
     }
     if (engine === "cassandra") {
       if (e.target.id === "threadMode") threadControls();
+      if (["strictResearch", "sustainable"].includes(e.target.id)) reliabilityControls();
       if (["threads", "load_threads"].includes(e.target.id)) e.target.dataset.edited = "1";
       showCalibrationSize(e.target.name === "calibrationMode");
     }
@@ -2246,6 +2328,9 @@ function bindActions() {
       data.strict_research
         ? "Strict Research Mode · Verify every node before resetting data."
         : "Standard monitoring · Missing metrics will be reported.",
+      data.load_recovery
+        ? "Allow up to two retries per failed Load. Each retry removes only this attempt’s incomplete benchmark dataset and halves Load threads. Each attempt stays in Results."
+        : "Stop on Load failure. No automatic retries.",
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
       manual
         ? "Manual mode · " +
@@ -2291,6 +2376,7 @@ function bindActions() {
       confirm_load: true,
       ...(manual ? {} : { confirm_calibration: true, calibration: params }),
       confirm_reset: reset,
+      confirm_recovery: data.load_recovery,
       confirm_series: p.execution,
       cold_start: cold,
       confirm_restart: cold ? reset.nodes : [],
@@ -2618,6 +2704,103 @@ function monitor() {
     if (bottom) log.scrollTop = log.scrollHeight;
   }
 }
+function reliabilityReport(m) {
+  let html = "";
+  const test = m.test || {},
+    f = m.failure_diagnostics;
+  if (test.load_recovery)
+    html +=
+      '<p class="notice">Load attempt ' +
+      fmt(test.attempt || 1, 0) +
+      " of up to 3 · " +
+      fmt(test.load_threads, 0) +
+      " threads" +
+      (test.retry_of ? " · Previous attempt " + esc(test.retry_of) : "") +
+      "</p>";
+  if (m.measurement?.thread_counts?.locked)
+    html += '<p class="mut">Strict Research Mode · Thread counts locked</p>';
+  if (m.disk_preflight?.length) {
+    const issue = m.disk_preflight.some((r) => r.status !== "OK");
+    html +=
+      "<details" +
+      (issue ? " open" : "") +
+      "><summary>Disk space preflight · " +
+      (issue ? "Review capacity" : "Passed") +
+      "</summary>" +
+      table(
+        ["Stage", "Node", "Free (GB)", "Next stage (GB)", "Full plan (GB)", "Status"],
+        m.disk_preflight.map((r) => [
+          r.stage,
+          r.node,
+          r.free_bytes == null ? "—" : fmt(r.free_bytes / 1e9, 2),
+          fmt(r.required_bytes / 1e9, 2),
+          fmt(r.projected_bytes / 1e9, 2),
+          r.status,
+        ]),
+      ) +
+      '<p class="mut">Based on replication and 2× logical volume. Free space uses the least available Cassandra data filesystem. Watch means the full sweep may not fit. DBMetron rechecks before exceeding the estimate. Allow for snapshots and other workloads.</p></details>';
+  }
+  if (!f) return html;
+  html += "<h3>Failure diagnostics · " + esc(label[f.phase] || f.phase) + "</h3>";
+  if (f.goal)
+    html +=
+      "<p>" +
+      fmt(f.driver.inserted, 0) +
+      " / " +
+      fmt(f.goal, 0) +
+      " confirmed inserts · " +
+      fmt(f.driver.insert_errors, 0) +
+      " reported errors</p>";
+  html += "<p>Driver · " + esc(f.driver.exceptions.join(", ") || "No exception type recorded") + "</p>";
+  html +=
+    '<p class="mut">' +
+    (f.first_error_s == null
+      ? "Last available phase samples"
+      : "First reported error near " + fmt(f.first_error_s, 1) + " s · adjacent samples") +
+    ". These observations do not establish cause.</p>";
+  html += table(
+    [
+      "Node",
+      "Samples",
+      "CPU %",
+      "RAM %",
+      "Heap %",
+      "GC ms",
+      "Disk %",
+      "Await ms",
+      "Pending compactions",
+    ],
+    f.nodes.map((n) => [
+      n.name,
+      n.samples,
+      ...[
+        "cpu_pct",
+        "ram_pct",
+        "heap_pct",
+        "gc_ms",
+        "disk_util_pct",
+        "disk_await_ms",
+        "pending_compactions",
+      ].map((k) => fmt(n.peaks[k], 1)),
+    ]),
+  );
+  for (const n of f.nodes) {
+    html +=
+      "<h4>" +
+      esc(n.name) +
+      " · Peak signals</h4><p>" +
+      esc(n.signals.join(" · ") || (n.samples ? "No threshold crossed" : "No node samples")) +
+      "</p>";
+    html +=
+      "<p>Cassandra log · " + esc([n.log.source, n.log.status].filter(Boolean).join(" · ")) + "</p>";
+    if (Object.keys(n.log.events).length)
+      html += table(
+        ["Event", "Occurrences", "Last node time"],
+        Object.entries(n.log.events).map(([k, v]) => [k, v.count, v.last_node_time || "—"]),
+      );
+  }
+  return html + "<ul>" + f.advice.map((v) => "<li>" + esc(v) + "</li>").join("") + "</ul>";
+}
 function historyItem(m) {
   const t = m.test || {},
     r = m.result || {},
@@ -2782,6 +2965,7 @@ function historyItem(m) {
     html += "<p>" + esc(mixDescription(t) + " · " + (t.access_order || t.distribution)) + "</p>";
   if (t.note) html += "<p>" + esc(t.note) + "</p>";
   if (m.stopped_early) html += '<p class="mut">Recording stopped early by the operator.</p>';
+  html += reliabilityReport(m);
   if (m.error) html += '<p class="error">' + esc(m.error) + "</p>";
   for (const [n, e] of Object.entries(warn)) html += '<p class="warn">' + esc(n + " · " + e) + "</p>";
   if (r.transition_seconds != null)

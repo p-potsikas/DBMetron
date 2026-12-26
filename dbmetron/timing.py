@@ -33,6 +33,14 @@ def sweep_seconds(calibration, budget, speed, step_elapsed):
         0, calibration["elapsed_s"] - sum(r.get("elapsed_s", 0) for r in rows)
     ) / max(1, len(rows))
     seconds = 0
+    if opts.get("sustainable") and not any(
+        r["phase"] == "stability" and r["ok"] for r in rows
+    ):
+        seconds += opts["stability_seconds"] + overhead
+    if opts.get("sustainable") and not any(
+        r["phase"] == "benchmark_stability" and r["ok"] for r in rows
+    ):
+        seconds += max(opts["stability_seconds"], opts["seconds"]) + overhead
     if "benchmark" not in stops:
         seconds += (count - len(runs)) * (opts["seconds"] + overhead)
     remaining = 0 if "load" in stops else count - len(loads)

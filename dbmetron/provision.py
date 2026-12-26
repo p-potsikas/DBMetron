@@ -195,6 +195,8 @@ def evaluate(node, row, sample, first, last):
     }
     problems = [k for k, v in checks.items() if not v]
     row.update(checks=checks, passed=not problems, problems=problems, jmx_host_id=host)
+    if checks["Cassandra"] and "data_free_bytes" in last:
+        row["data_free_bytes"] = last["data_free_bytes"]
     if last.get("version"):
         row["version"] = last["version"]
     if (

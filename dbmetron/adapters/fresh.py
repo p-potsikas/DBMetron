@@ -110,7 +110,7 @@ def verify(conn, name, expected):
     return True
 
 
-def reset(store, nodes, approved):
+def reset(store, nodes, approved, retry_id=None):
     if approved != review(store):
         raise LabError("The dataset selection changed. Review the experiment again.")
     managed = store.mode == "managed"
@@ -120,7 +120,13 @@ def reset(store, nodes, approved):
         current = []
         for name in approved["keyspaces"]:
             JOB.checkpoint()
-            if verify(conn, name, ledger.get(name, {}).get("table_id")):
+            if (
+                retry_id
+                and not managed
+                and ledger.get(name, {}).get("table_id") != retry_id
+            ):
+                raise LabError("The failed Load no longer owns this table.")
+            if verify(conn, name, retry_id or ledger.get(name, {}).get("table_id")):
                 current.append(name)
         JOB.checkpoint()
         store.update(dataset=None)

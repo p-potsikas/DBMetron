@@ -469,6 +469,26 @@
                 id="saturationPct"
             /></label>
           </div>
+          <label class="check"
+            ><input type="checkbox" id="sustainable" checked />Sustainable Thread Calibration</label
+          >
+          <div class="grid three" id="stabilityPanel">
+            <label
+              >Target stability duration (s)<input
+                type="number"
+                id="stabilitySeconds"
+                min="15"
+                max="300"
+                step="1"
+                value="60"
+                required
+            /></label>
+          </div>
+          <p class="mut" id="stabilityInfo">
+            Check up to three candidates per phase. Load writes up to one full dataset per candidate.
+            Benchmark runs for at least the configured sample duration. Reject stalls, errors or a late
+            rate below 80% of the initial rate.
+          </p>
           <p id="calibrationRule" class="mut"></p>
           <p id="calibrationWarning" class="warn" hidden></p>
           <p class="mut">
@@ -486,12 +506,19 @@
             Every experiment removes the confirmed benchmark data and loads a fresh dataset. Calibration
             uses a separate temporary keyspace.
           </p>
+          <p class="mut">
+            Disk space preflight checks each monitored node before reset. Unknown capacity blocks strict
+            runs. After failures, read-only SSH checks summarize new Cassandra log events without copying
+            raw log lines.
+          </p>
           <label class="check"><input id="strictResearch" type="checkbox" />Strict Research Mode</label>
           <p class="mut">
             Requires a fixed topology and SSH on every node. Block each trial before reset if any
             required metric is unavailable. Recheck before Load and Run and reject incomplete samples. No
-            automatic changes during an experiment.
+            automatic changes to Load or Benchmark threads during measurement or between repetitions.
           </p>
+          <label class="check"><input id="loadRecovery" type="checkbox" />Automatic Load Recovery</label>
+          <p class="mut" id="recoveryInfo"></p>
           <label class="check"
             ><input id="coldStart" type="checkbox" />Cold start · restart Cassandra after loading</label
           >

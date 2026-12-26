@@ -53,6 +53,22 @@ public final class NodeStats {
         }
     }
 
+    // Use the least free filesystem rather than double counting shared mounts.
+    private static String freeSpace(MBeanServerConnection connection, ObjectName service) {
+        try {
+            String[] dirs = (String[]) connection.getAttribute(service, "AllDataFileLocations");
+            long free = Long.MAX_VALUE;
+            for (String dir : dirs) {
+                Path p = Path.of(dir);
+                if (!Files.isDirectory(p)) return "-";
+                free = Math.min(free, Files.getFileStore(p).getUsableSpace());
+            }
+            return dirs.length == 0 ? "-" : Long.toString(free);
+        } catch (Exception unavailable) {
+            return "-";
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (!args[0].matches("system|ycsb|dbmetron_[a-f0-9]{16}")) throw new IllegalArgumentException();
         if (!localOnly()) {
@@ -68,6 +84,7 @@ public final class NodeStats {
             Object host = connection.getAttribute(service, "LocalHostId");
             Object version = connection.getAttribute(service, "ReleaseVersion");
             ObjectName memory = new ObjectName(ManagementFactory.MEMORY_MXBEAN_NAME);
+            String free = args[0].equals("system") ? freeSpace(connection, service) : "-";
             var gcs = ManagementFactory.getPlatformMXBeans(connection, GarbageCollectorMXBean.class);
             var input = new BufferedReader(new InputStreamReader(System.in));
             while (input.readLine() != null) {
@@ -84,7 +101,7 @@ public final class NodeStats {
                     metric(connection, "type=Compaction,name=PendingTasks", "Value") + " " +
                     metric(connection, table + "LiveDiskSpaceUsed", "Count") + " " +
                     metric(connection, "type=Compaction,name=BytesCompacted", "Count") + " " + host + " " + version +
-                    " " + heap(connection, memory));
+                    " " + heap(connection, memory) + " " + free);
             }
         } catch (SecurityException denied) {
             System.out.println("access-denied");

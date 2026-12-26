@@ -21,6 +21,14 @@ def configure(t, data):
         raise LabError(
             "Strict Research Mode requires a fixed topology so all nodes can be verified before reset."
         )
+    recovery = data.get("load_recovery", False)
+    if type(recovery) is not bool:
+        raise LabError("Automatic Load recovery must be true or false.")
+    if strict and recovery:
+        raise LabError(
+            "Strict Research Mode locks thread counts and disables automatic Load recovery."
+        )
+    t["load_recovery"] = recovery
     t["strict_research"] = strict
     mode = data.get("execution_mode", "time")
     if mode not in MODES:
