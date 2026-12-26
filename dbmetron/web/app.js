@@ -811,8 +811,17 @@ async function init() {
   } catch {
     /* Use the default mode. */
   }
+  const profile = new URLSearchParams(location.search).get("profile");
+  if (["ip", "monitor", "managed"].includes(profile)) {
+    preference = profile === "managed" ? "managed" : "ip";
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
   const activeMode = catalog.running ? (catalog.running.endsWith(".ip") ? "ip" : "managed") : preference;
   await selectEngine(catalog.running?.split(".")[0] || catalog.default, activeMode);
+  if (!catalog.running && profile === "monitor") {
+    $("sshEnabled").checked = true;
+    ipHints();
+  }
   async function poll() {
     try {
       await tick();

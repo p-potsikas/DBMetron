@@ -106,7 +106,7 @@ def preflight(db):
     import zipfile
 
     if not shutil.which("java") or not (home(db) / "workloads" / "workloadb").is_file():
-        raise LabError("Java or YCSB is missing. Run ./setup-controller.sh")
+        raise LabError("Java or YCSB is missing. Run ./install.sh")
     wanted = db.binding.replace(".", "/") + ".class"
     for jar in (home(db) / "lib").glob("*.jar"):
         with zipfile.ZipFile(jar) as archive:

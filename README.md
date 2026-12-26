@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.2.1** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.3.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Architecture](#architecture) · [Requirements](#requirements) · [Host monitoring](#host-monitoring) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -13,19 +13,32 @@ DBMetron runs YCSB workloads against a database cluster and records throughput, 
 
 ## Quick start
 
-If Cassandra is already running, choose **Connect by IP**. You can measure throughput, errors, and latency without Docker or SSH access to the database nodes.
+Choose **one** installer on the computer that will generate the load. Leave the database nodes untouched during controller setup.
 
-1. Download and extract the repository or release archive. Open a terminal in the directory containing `setup-controller.sh` on an Ubuntu 24.04 controller.
-2. Install the dependencies and start the dashboard.
+| Platform | Download | First launch |
+| --- | --- | --- |
+| macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.3.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.3.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-   ```bash
-   chmod +x setup-controller.sh run.sh
-   ./setup-controller.sh
-   ./run.sh
-   ```
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.3.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
-3. Open [http://127.0.0.1:8080/#setup](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
-4. In **01 · Infrastructure**, select **Connect by IP**, enter one IPv4 address per line, and set the shared **CQL port** (default `9042`). Replace these examples with your own addresses.
+For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
+
+```bash
+sudo apt install ./dbmetron-installer_0.3.0_all.deb
+dbmetron-installer
+```
+
+### Follow the web wizard
+
+1. **System** opens in your browser using a private setup link on `127.0.0.1:9090`. Approve the initial private Python download if prompted. Review the OS, processor architecture, logical CPUs, RAM, free disk space and software checks.
+2. **Configuration** lets you choose **Connect by IP**, **Connect by IP with SSH monitoring**, or **Manage with Docker**. For a first test against an existing cluster, choose **Connect by IP**. Review the downloads and storage paths.
+3. **Install** starts when you select **Install DBMetron**. Watch the progress log while setup prepares the controller and verifies the Cassandra binding. Keep the installer and any terminal it opened running.
+4. **Launch DBMetron** opens [Infrastructure](http://127.0.0.1:8080/#setup) on the controller. The wizard closes. For a separate workstation, follow [Remote access](#remote-access).
+
+### Connect to Cassandra
+
+1. In **01 · Infrastructure**, select **Connect by IP**, enter one IPv4 address per line, and set the shared **CQL port** (default `9042`). Replace these examples with your own addresses.
 
    ```text
    192.168.1.101
@@ -33,10 +46,38 @@ If Cassandra is already running, choose **Connect by IP**. You can measure throu
    192.168.1.103
    ```
 
-5. For a first connection test, leave SSH monitoring off and click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
-6. Click **Configure experiment** to set up your [first experiment](#first-experiment). To record resource usage, enable [host monitoring](#host-monitoring) first.
+2. For a first connection test, leave SSH monitoring off and click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
+3. Click **Configure experiment** to set up your [first experiment](#first-experiment). To record resource usage, enable [host monitoring](#host-monitoring) first.
 
 The connection check verifies that each IP reaches a distinct member of the same cluster. It saves the profile only after all checks pass. The first benchmark load is a separate step that requires confirmation.
+
+### Install from source
+
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.3.0.
+
+```bash
+bash install.sh
+```
+
+The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
+
+### Start again, update or repair
+
+- **macOS** — Open `~/Applications/DBMetron.app`.
+- **Ubuntu** — Open **DBMetron** in Applications or run `dbmetron-installer --launch` after installing the package.
+- **Source** — Run `bash install.sh --launch`. Add `--no-browser` for terminal-only use. The original Ubuntu 24.04 scripts `./setup-controller.sh` and `./run.sh` remain available for an in-place installation.
+- **Update or repair** — Finish active experiments and stop the old controller. Open the installer again. Use **Rescan**, review the plan, then select **Update installation** or **Repair installation**. An unsuccessful dependency check leaves the previous version active.
+
+The wizard stores the controller in `~/Library/Application Support/DBMetron` on macOS or `~/.local/share/dbmetron` on Ubuntu. By default, the `labdata` folder there holds configuration and results. The `current` link points to a verified installation. Earlier directories can supply reusable dependencies, so keep them in place.
+
+**Upgrading from v0.2.1** — Back up the existing `labdata` folder. Running the wizard from that checkout detects its local data on first setup. When using a separate checkout or the Ubuntu package, specify the original folder explicitly. For example, on a Mac with the updated checkout under Projects, use the following commands.
+
+```bash
+cd ~/Projects/DBMetron
+DBMETRON_DATA="$PWD/labdata" bash install.sh
+```
+
+Confirm the **Data** path before installing. The wizard remembers this location and uses the files in place. Keep any external data or YCSB directories available.
 
 ## Architecture
 
@@ -76,13 +117,13 @@ The modes keep separate configurations and share one run history. The [Docker la
 
 | Component | What you need |
 | --- | --- |
-| Controller | Ubuntu 24.04 for the supplied installer, Bash, `sudo`, internet access during setup, and a writable project directory |
-| Runtime | Python 3.10+, Java 17, Flask, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
+| Controller | macOS or Ubuntu, Bash, curl, tar, trusted CA certificates, internet access to GitHub and PyPI for downloads, and a writable home directory |
+| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
 | Existing cluster | Cassandra 5.0.x, a single datacenter for the benchmark's `SimpleStrategy` keyspace, and permission to create a keyspace and table, insert, read, and update rows |
 | Host monitoring | Linux, Python 3, `iproute2`, and SSH key access from the controller to each node |
 | Operator | A modern browser and, for remote access, an SSH client |
 
-The installer creates a Python virtual environment, installs the versions in [requirements.txt](requirements.txt), downloads the YCSB binding, verifies its SHA-256 checksum, and checks that the Java binding is available.
+The [wizard](installer/server.py) runs on the Python standard library. It accepts a fixed set of installation profiles over loopback and checks the browser origin and session token. The [installer](installer/core.py) verifies the Python versions in [requirements.txt](requirements.txt) and SHA-256 checksums for downloaded Java and YCSB archives. The dashboard starts after the setup server closes. Docker is needed only on managed remote hosts.
 
 **Capacity planning.** For a small trial, a controller with 4 CPU cores and 8 GiB of RAM is a suggested starting point. YCSB runs with a maximum Java heap of 4 GiB. Leave room for JVM overhead, Python, and the operating system. For repeatable measurements, use a separate controller and one database node per host. Watch the controller's CPU and network during load tests so you can identify a saturated load generator.
 
@@ -93,13 +134,22 @@ The installer creates a Python virtual environment, installs the versions in [re
 | Controller | Each Cassandra node | `9042` | CQL checks and workload traffic |
 | Controller | Each Linux node | `22` | Optional host monitoring or Docker management |
 | Remote workstation | Controller | `22` | Dashboard tunnel |
+| Local browser or tunnel | Controller loopback | `9090` | Temporary installation wizard |
 | Local browser or tunnel | Controller loopback | `8080` | Dashboard and HTTP API |
 
 List all nodes you want to monitor. The Cassandra driver can discover peers beyond the supplied contact points. The controller must be able to reach the addresses Cassandra advertises. Nodes also need working internode connectivity.
 
 ### Remote access
 
-Keep `./run.sh` running on the controller. If you start it in a remote shell, use a persistent terminal session such as `tmux` to keep the process alive after disconnecting.
+For a headless installation, run `dbmetron-installer --no-browser` or `bash install.sh --no-browser` on the controller. Keep the terminal open. From a separate workstation, forward both ports.
+
+```bash
+ssh -N -L 9090:127.0.0.1:9090 -L 8080:127.0.0.1:8080 lab@192.168.1.100
+```
+
+Use the **complete private link** printed on the controller, including its fragment. Keep it private. The wizard expires after 30 minutes of inactivity outside installation. Use `--port 9091` for a busy setup port and adjust the tunnel accordingly.
+
+After setup only the dashboard port needs forwarding. A persistent terminal session such as `tmux` can keep the controller alive after an SSH disconnect.
 
 On your workstation, replace `lab` and `192.168.1.100` with the controller's SSH account and IP address.
 
@@ -121,10 +171,10 @@ sudo apt-get install -y openssh-server python3 iproute2
 sudo systemctl enable --now ssh
 ```
 
-**On the controller**, run the installer with SSH support. You can use this option during the initial installation. It installs the SSH client and offers to create an Ed25519 key if the default key pair is absent.
+**On the controller**, the wizard checks for an SSH client. If it is missing on Ubuntu, run `sudo apt install openssh-client` and rescan. On macOS, check `/usr/bin/ssh`. If you need a new key, generate it as your controller account. Keep existing keys intact.
 
 ```bash
-./setup-controller.sh --ssh
+ssh-keygen -t ed25519
 ```
 
 For each node, verify its host key on first connection, install the controller's public key if needed, and test noninteractive access. Replace the sample account and addresses before running these commands.
@@ -136,7 +186,7 @@ for ip in 192.168.1.101 192.168.1.102 192.168.1.103; do
 done
 ```
 
-If your key has a passphrase, load it into an SSH agent available to the process running DBMetron. Start the dashboard with `./run.sh` if needed.
+If your key has a passphrase, load it into an SSH agent available to the process running DBMetron. Reopen DBMetron from the desktop launcher or run `bash install.sh --launch` in the source directory.
 
 Return to **01 · Infrastructure** (`#setup`), select **Monitor CPU, RAM, and network usage over SSH**, enter the **Shared SSH username**, and click **Check and connect** again. DBMetron tests a resource sample from every listed host. Confirm that each row shows `SSH`.
 
@@ -193,7 +243,7 @@ A cancelled or failed run may contain partial files. Before sharing results, rev
 <details>
 <summary>Print the latest run summary from a terminal</summary>
 
-Run this from the repository root on the controller. If you use a custom data directory, set `DBMETRON_DATA` in the same shell.
+Set `DBMETRON_DATA` to the **Data** path shown during setup. For an in-place installation, you can also run this from the repository root.
 
 ```bash
 python3 - <<'PY'
@@ -266,7 +316,7 @@ Stopping a managed cluster preserves its data. Cancelling an experiment can leav
 
 ## Configuration
 
-Set environment variables in the shell that starts `./run.sh`.
+Set environment variables in the shell that starts `bash install.sh --launch` or `./run.sh`. The table shows in-place defaults. The wizard uses the saved installation paths for data, SSH and YCSB unless overridden.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -279,7 +329,7 @@ Set environment variables in the shell that starts `./run.sh`.
 For example, to store results on a dedicated volume and use a different local port, start the controller with the following command.
 
 ```bash
-DBMETRON_DATA=/mnt/benchmarks/dbmetron DBMETRON_PORT=8081 ./run.sh
+DBMETRON_DATA=/mnt/benchmarks/dbmetron DBMETRON_PORT=8081 bash install.sh --launch
 ```
 
 The controller account needs write access to the selected directory. Use the same port in your browser and update the tunnel destination if applicable.
@@ -297,7 +347,9 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 
 | Symptom | What to check |
 | --- | --- |
-| Dashboard unreachable | Verify that `./run.sh` is still running. On the controller, run `curl -fsS http://127.0.0.1:8080/api/engines`. For remote use, check the tunnel and local port. |
+| Wizard does not open | Run `bash install.sh --no-browser` from source and open the complete printed link. If port 9090 is in use, add `--port 9091`. |
+| Installation stops | Check available disk space and downloads from GitHub and PyPI. Correct any invalid `YCSB_HOME` override and reopen the wizard. |
+| Dashboard unreachable | Verify that the controller process is still running. On the controller, run `curl -fsS http://127.0.0.1:8080/api/engines`. For remote use, check the tunnel and local port. |
 | Connection check fails | Check the shared CQL port, advertised IPv4 addresses, cluster membership, and authentication and TLS requirements. Two addresses for the same host ID are rejected. |
 | Profile changed in another browser | Reload the dashboard, recheck the selected IPs, and review the plan before starting the run. |
 | Missing CPU or network samples | Check `measurement.host_monitoring`, SSH batch access, Python 3, `iproute2`, and whether the supplied IP belongs to a local interface on the node. |
@@ -305,6 +357,8 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 | Throughput stays below target | Inspect operation errors and controller CPU and network use before attributing the limit to Cassandra. |
 
 ## Development
+
+To build a desktop package from a clean checkout, run `python3 package_installers.py dmg` on macOS with hdiutil, or `python3 package_installers.py deb` on Ubuntu with dpkg-deb. For cross-building both packages on Linux, `python3 package_installers.py both` also needs mkfs.hfsplus from hfsprogs and the hfsplus and dmg commands from libdmg-hfsplus. Output files and SHA-256 checksums go in `downloads/`. The builder excludes credentials, results, virtual environments and downloaded runtimes.
 
 The offline test suite uses Python and the project dependencies. It runs without a live cluster, Docker, SSH connections, or YCSB.
 

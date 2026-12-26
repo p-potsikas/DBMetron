@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DBMetron · Installation</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <img src="/mark.svg" width="32" height="32" alt="" /><b>DBMetron</b><span id="version"></span
+        ><span class="right">Controller setup</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <ol id="steps" aria-label="Installation steps">
+        <li>System</li>
+        <li>Configuration</li>
+        <li>Install</li>
+        <li>Launch</li>
+      </ol>
+      <article>
+        <section id="system">
+          <h1>Set up DBMetron</h1>
+          <p>Run benchmarks from this computer against your Cassandra cluster.</p>
+          <div id="hardware" aria-live="polite">Checking your system…</div>
+          <h2>Software check</h2>
+          <div id="checks"></div>
+          <p class="note" id="detected"></p>
+        </section>
+        <section hidden id="config">
+          <h1>How will you connect?</h1>
+          <p>You can change the connection mode later in Infrastructure.</p>
+          <div id="choices">
+            <label
+              ><input name="profile" type="radio" value="ip" checked /><span
+                ><b>Connect by IP</b>Benchmark an existing cluster over CQL. Measure throughput, errors
+                and latency up to p99.99.</span
+              ></label
+            >
+            <label
+              ><input name="profile" type="radio" value="monitor" /><span
+                ><b>Connect by IP with SSH monitoring</b>Also sample CPU, RAM and network traffic.
+                Requires SSH keys, Python 3 and iproute2 on Linux nodes.</span
+              ></label
+            >
+            <label
+              ><input name="profile" type="radio" value="managed" /><span
+                ><b>Manage with Docker</b>Control Cassandra on dedicated remote hosts over SSH. Prepare
+                Docker on the hosts separately.</span
+              ></label
+            >
+          </div>
+          <h2>Installation plan</h2>
+          <p id="plan"></p>
+          <div id="paths"></div>
+          <p class="note">
+            Only this controller will change. Setup does not contact database nodes or start a workload.
+          </p>
+        </section>
+        <section hidden id="progress">
+          <h1 id="headline">Installing DBMetron</h1>
+          <p id="description">Keep the installer running while it prepares your controller.</p>
+          <div id="bar">
+            <progress max="100" value="0" aria-label="Installation progress"></progress
+            ><b id="percent"></b>
+          </div>
+          <ol id="log" aria-live="polite"></ol>
+        </section>
+        <section id="success" hidden>
+          <div class="check" aria-hidden="true">✓</div>
+          <h1>DBMetron is ready</h1>
+          <p id="next"></p>
+          <h2>Open DBMetron again</h2>
+          <p id="shortcut"></p>
+          <p class="note">
+            The dashboard runs locally. Leave the controller running while you benchmark.
+          </p>
+        </section>
+        <section id="closed" hidden>
+          <h1>Setup closed</h1>
+          <p>You can close this tab.</p>
+        </section>
+        <p id="error" role="alert" hidden></p>
+        <footer>
+          <button id="exit" class="quiet">Close setup</button
+          ><button id="back" class="secondary" hidden>Back</button
+          ><button id="primary" disabled>Continue</button>
+        </footer>
+      </article>
+      <aside>Local installation <span>·</span> Apache Cassandra <span>·</span> DBMetron</aside>
+    </main>
+  </body>
+</html>
