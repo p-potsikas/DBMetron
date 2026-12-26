@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+labdata/
+ycsb/
+.ycsb-*/
+*.tgz
+*.log
+.ruff_cache/
+.pytest_cache/
+.DS_Store

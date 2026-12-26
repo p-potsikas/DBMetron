@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="el">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>DBMetron · Εργαστήριο βάσεων δεδομένων</title>
+    <link rel="icon" href="/assets/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/style.css" />
+    <script defer src="/assets/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <img src="/assets/mark.svg" width="38" height="38" alt="" />DBMetron<small id="ver"></small>
+        </div>
+        <select id="engine" aria-label="Βάση δεδομένων"></select>
+        <div class="state" id="status" role="status">Σύνδεση…</div>
+      </div>
+    </header>
+    <nav aria-label="Πλοήγηση">
+      <div class="wrap nav">
+        <a href="#setup"><span>01</span> Υποδομή</a>
+        <a href="#experiment"><span>02</span> Πείραμα</a>
+        <a href="#monitor"><span>03</span> Παρακολούθηση</a>
+        <a href="#results"><span>04</span> Αποτελέσματα</a>
+      </div>
+    </nav>
+    <main class="wrap">
+      <div id="msg" role="alert" hidden></div>
+      <div class="summary">
+        <span id="members"></span><span id="dataset"></span><span id="interval"></span>
+      </div>
+      <article id="setup">
+        <div class="heading">
+          <div>
+            <h1>Υποδομή</h1>
+            <p>Δήλωσε τους κόμβους, αποθήκευσε τις ρυθμίσεις και έλεγξε τη σύνδεση SSH.</p>
+          </div>
+          <button class="primary edit" id="add">＋ Προσθήκη κόμβου</button>
+        </div>
+        <section>
+          <div class="section-title">
+            <h2>Κόμβοι <small id="nodeCount"></small></h2>
+            <span id="pending"></span>
+          </div>
+          <div class="scroll">
+            <table class="nodes">
+              <thead id="nodeHead"></thead>
+              <tbody id="nodes"></tbody>
+            </table>
+          </div>
+          <div id="noNodes" class="empty">Δεν έχουν δηλωθεί κόμβοι.</div>
+          <p class="mut" id="hint"></p>
+          <hr />
+          <h2>Ρυθμίσεις cluster</h2>
+          <div id="cluster" class="grid"></div>
+          <div class="actions">
+            <button id="save" class="primary edit">Αποθήκευση</button
+            ><button id="chk">Έλεγχος όλων</button>
+          </div>
+          <div id="checks"></div>
+        </section>
+        <section>
+          <h2>Διαχείριση cluster</h2>
+          <div class="actions">
+            <label>Αρχικοί κόμβοι<select id="count"></select></label>
+            <button class="primary" id="start">Εκκίνηση</button><button id="stop">Διακοπή</button>
+            <button id="nst">Κατάσταση</button
+            ><a class="next" href="#experiment">Ρύθμιση πειράματος →</a>
+          </div>
+          <pre id="nstat" hidden></pre>
+          <details class="danger">
+            <summary>Καθαρισμός δεδομένων</summary>
+            <div class="actions">
+              <label>Επιλογή κόμβων<select id="wsel"></select></label>
+              <button class="red" id="wipe">Οριστική διαγραφή δεδομένων</button>
+            </div>
+          </details>
+        </section>
+      </article>
+      <article id="experiment" hidden>
+        <div class="heading">
+          <div>
+            <h1>Ρύθμιση πειράματος</h1>
+            <p>Κάθε εγγραφή περιέχει 10 πεδία των 100 bytes πριν από το replication.</p>
+          </div>
+        </div>
+        <section>
+          <h2>Φορτίο YCSB</h2>
+          <div class="grid three" id="common"></div>
+        </section>
+        <section id="specificSection">
+          <h2 id="dbtitle"></h2>
+          <div class="grid" id="specific"></div>
+        </section>
+        <section>
+          <h2>Φάσεις μέτρησης</h2>
+          <div id="phases" class="grid three"></div>
+          <div class="grid two" id="options"></div>
+          <p class="mut">
+            Οι σταθερές φάσεις ολοκληρώνονται στο πρώτο διάστημα YCSB που καλύπτει τη διάρκειά τους.
+          </p>
+          <p class="notice" id="est"></p>
+          <div class="actions">
+            <button id="run" class="primary">Εκτέλεση πειράματος</button
+            ><a href="#monitor">Παρακολούθηση →</a>
+          </div>
+        </section>
+      </article>
+      <article id="monitor" hidden>
+        <div class="heading">
+          <div>
+            <h1>Παρακολούθηση</h1>
+            <p id="phase">Αναμονή εκτέλεσης.</p>
+          </div>
+          <button class="red" id="cancel" disabled>Ακύρωση εργασίας</button>
+        </div>
+        <div class="tiles" id="kpis"></div>
+        <section>
+          <h2>Απόδοση YCSB</h2>
+          <div id="chart"></div>
+        </section>
+        <section>
+          <h2>Πόροι ανά κόμβο</h2>
+          <div id="latest"></div>
+          <p class="mut">
+            CPU, RAM και δίκτυο αφορούν τον host. Οι δύο τελευταίες στήλες αφορούν το container όταν
+            είναι διαθέσιμο το cgroup v2.
+          </p>
+        </section>
+        <section>
+          <div class="section-title">
+            <h2>Ημερολόγιο εργασίας</h2>
+            <a href="#results">Αποτελέσματα →</a>
+          </div>
+          <pre id="log">Καμία εργασία ακόμη.</pre>
+        </section>
+      </article>
+      <article id="results" hidden>
+        <div class="heading">
+          <div>
+            <h1>Αποτελέσματα</h1>
+            <p>Επίλεξε εκτέλεση για σύγκριση φάσεων, μετρήσεις κόμβων και λήψη αρχείων.</p>
+          </div>
+          <button id="refresh">Ανανέωση</button>
+        </div>
+        <div id="runs"></div>
+      </article>
+      <footer>DBMetron <span>Unified Database Benchmarking and Resource Profiling</span></footer>
+    </main>
+  </body>
+</html>

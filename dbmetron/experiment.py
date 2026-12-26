@@ -1,0 +1,209 @@
+"""One reproducible measurement pipeline shared by all registered databases."""
+
+import csv
+import time
+from datetime import datetime, timezone
+
+from . import __version__
+from .job import JOB, Cancelled
+from .metrics import Monitor
+from .remote import net_bytes
+from .settings import INTERVAL, LabError, write_json
+from .workloads import ycsb
+
+
+def utc():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def dataset(db, test):
+    return {k: test[k] for k in db.dataset_fields}
+
+
+def plan(store, test):
+    st = store.state()
+    return dict(
+        load=test["reload"] or st["dataset"] != dataset(store.db, test),
+        estimate=store.db.estimate(test, len(st["active"])),
+    )
+
+
+def transition(store, nodes, peer, cluster, test, result):
+    joining = test["action"] == "add"
+    db = store.db
+    JOB.say(("Προσθήκη " if joining else "Αφαίρεση ") + peer["name"])
+    start_net = net_bytes(peer)
+    start = time.monotonic()
+    if joining:
+        db.launch(peer, nodes[0], cluster)
+        store.update(active=store.state()["active"] + [peer["name"]])
+        db.ready(peer, 172800)
+    else:
+        db.leave(peer)
+        store.update(active=[n for n in store.state()["active"] if n != peer["name"]])
+    duration = time.monotonic() - start
+    end_net = net_bytes(peer)
+    direction = 0 if joining else 1
+    moved = end_net[direction] - start_net[direction]
+    result.update(
+        transition_seconds=round(duration, 3),
+        network_direction="rx" if joining else "tx",
+    )
+    if moved >= 0:
+        result.update(
+            network_gb=round(moved / 1e9, 5),
+            network_mb_s=round(moved / 1e6 / duration, 3),
+        )
+    JOB.say(f"Μετάβαση σε {duration:.1f} s")
+
+
+def measure(store, nodes, peer, t, meta, out):
+    db = store.db
+    result = meta["result"]
+    participants = nodes + ([peer] if t["action"] == "add" else [])
+    origin = time.monotonic()
+    meta["measurement_start_utc"] = utc()
+    JOB.phase = "startup"
+    monitor = Monitor(
+        participants, db.container, out / "resources.csv", origin, meta["id"], db.key
+    )
+    traffic = None
+
+    def phase(name):
+        JOB.phase = name
+        monitor.switch(name)
+        meta["events"].append(
+            {"phase": name, "elapsed_s": round(time.monotonic() - origin, 4)}
+        )
+
+    try:
+        traffic = ycsb.Traffic(db, nodes, t, out / "ycsb.log", origin)
+        traffic.wait(INTERVAL)
+        if t["warmup"]:
+            phase("warmup")
+            JOB.say(f"Προθέρμανση • {t['warmup']} s")
+            traffic.wait(t["warmup"])
+        phase("before")
+        JOB.say(f"Αρχική μέτρηση • {t['before']} s")
+        traffic.wait(t["before"])
+        if peer:
+            phase("transition")
+            transition(store, nodes, peer, meta["cluster"], t, result)
+            traffic.alive()
+            if t["after"]:
+                phase("after")
+                JOB.say(f"Μέτρηση μετά • {t['after']} s")
+                # The first report may contain the tail of the transition.
+                traffic.wait(1)
+                traffic.wait(t["after"])
+        traffic.alive()
+    finally:
+        JOB.phase = "finish"
+        meta["events"].append(
+            {"phase": "finish", "elapsed_s": round(time.monotonic() - origin, 4)}
+        )
+        result["resources"] = monitor.close()
+        if traffic:
+            traffic.close()
+        result["phases"] = ycsb.summarize(JOB.series)
+        result["monitor_warnings"] = monitor.warnings
+        for n in participants:
+            name = n["name"]
+            if (
+                name not in result["resources"].get("before", {})
+                and name not in monitor.warnings
+            ):
+                monitor.warnings[name] = "Δεν καταγράφηκε δείγμα στην αρχική μέτρηση"
+                JOB.say(f"{name} • {monitor.warnings[name]}")
+        with (out / "series.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=ycsb.COLUMNS)
+            writer.writeheader()
+            writer.writerows(
+                dict(run_id=meta["id"], engine=db.key, **row) for row in JOB.series
+            )
+        write_json(out / "run.json", meta)
+    if not result["phases"].get("before"):
+        raise LabError("Δεν καταγράφηκε η αρχική φάση")
+
+
+def run(store, t):
+    cfg = store.config()
+    db = store.db
+    nodes = [store.node(name) for name in store.state()["active"]]
+    peer = store.node(t["node"]) if t["node"] else None
+    run_id = f"{datetime.now():%Y%m%d-%H%M%S-%f}_{db.key}_{t['gb']}GB_{len(nodes)}n_{t['action']}"
+    out = store.runs / run_id
+    out.mkdir()
+    JOB.run_id = run_id
+    meta = dict(
+        schema_version=1,
+        dbmetron_version=__version__,
+        id=run_id,
+        engine=db.key,
+        database=db.label,
+        started=utc(),
+        test=t,
+        cluster=cfg["cluster"],
+        nodes=nodes,
+        peer=peer,
+        result={},
+        events=[],
+        complete=False,
+        status="running",
+        measurement={
+            "binding": db.binding,
+            "interval_s": INTERVAL,
+            "latency": "intended" if t["target"] else "observed",
+            "window_assignment": "phase_at_report",
+            "percentile_summary": "median_and_max_of_interval_p99",
+            "network_scope": "host_interface",
+            "cpu_ram_scope": "host_and_optional_cgroup_v2",
+            "record_bytes": 1000,
+            "record_count": t["gb"] * 1_000_000,
+        },
+    )
+    write_json(out / "run.json", meta)
+    try:
+        JOB.phase = "prepare"
+        ycsb.preflight(db)
+        meta["images"] = {n["name"]: db.image(n) for n in nodes}
+        meta["status_before"] = db.status(nodes[0])
+        db.preflight(nodes, t, meta["status_before"])
+        if t["action"] == "add":
+            db.stage(peer, cfg["cluster"])
+        for n in nodes:
+            db.tune(n, cfg["cluster"])
+        if plan(store, t)["load"]:
+            JOB.phase = "load"
+            store.update(dataset=None)
+            db.prepare(nodes, t)
+            ycsb.load(db, nodes, t, out / "load.log")
+            db.loaded(nodes)
+            store.update(dataset=dataset(db, t))
+        else:
+            JOB.say(f"Χρήση ήδη φορτωμένων δεδομένων • {t['gb']} GB")
+            db.settle(nodes)
+        measure(store, nodes, peer, t, meta, out)
+        JOB.phase = "settle"
+        if peer:
+            if t["action"] == "add":
+                db.tune(peer, cfg["cluster"])
+                meta["images"][peer["name"]] = db.image(peer)
+            else:
+                db.stop(peer)
+            db.settle([store.node(a) for a in store.state()["active"]])
+            meta["result"].update(db.cleanup(nodes, t))
+        meta["status_after"] = db.status(nodes[0])
+        JOB.checkpoint()
+        meta.update(status="done", complete=True)
+        JOB.say(f"Αποτελέσματα • {out}")
+    except Cancelled:
+        meta.update(status="cancelled")
+        raise
+    except Exception as exc:
+        meta.update(status="error", error=str(exc))
+        raise
+    finally:
+        meta.update(ended=utc(), active_after=store.state()["active"])
+        write_json(out / "run.json", meta)
+        JOB.phase = "finish"

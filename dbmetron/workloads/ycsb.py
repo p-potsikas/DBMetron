@@ -1,0 +1,289 @@
+"""YCSB 0.17 status lines, lifecycle and the shared workload definition."""
+
+import os
+import queue
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import threading
+import time
+
+from ..job import JOB
+from ..settings import INTERVAL, YCSB, LabError
+
+STATUS = re.compile(r"^\S+ \S+ (\d+) sec: (\d+) operations; ([\d.,]+) current ops/sec")
+HIST = re.compile(r"\[([\w-]+): Count=(\d+), ([^\]]+)\]")
+QUANTILES = {"Avg": "avg", "90": "p90", "99": "p99", "99.9": "p999", "99.99": "p9999"}
+COLUMNS = [
+    "run_id",
+    "engine",
+    "sec",
+    "elapsed_s",
+    "phase",
+    "boundary",
+    "ops",
+    "errors",
+] + [f"{kind}_{q}_ms" for kind in ("read", "update") for q in QUANTILES.values()]
+
+
+def parse_status(line, intended):
+    match = STATUS.match(line)
+    if not match or not int(match[1]):
+        return None
+    row = dict(sec=int(match[1]), ops=float(match[3].replace(",", "")), errors=0)
+    for name, count, values in HIST.findall(line):
+        if name.endswith("-FAILED") and not name.startswith("Intended-"):
+            row["errors"] += int(count)
+        if name.startswith("Intended-") != intended or int(count) == 0:
+            continue
+        kind = name.removeprefix("Intended-").lower()
+        if kind not in ("read", "update"):
+            continue
+        for field in values.split(", "):
+            key, _, value = field.partition("=")
+            if key in QUANTILES:
+                row[f"{kind}_{QUANTILES[key]}_ms"] = round(float(value) / 1000, 6)
+    return row
+
+
+def summarize(rows):
+    result = {}
+    for phase in ("before", "transition", "after"):
+        group = [r for r in rows if r["phase"] == phase]
+        if not group:
+            continue
+        summary = dict(
+            intervals=len(group),
+            boundary_intervals=sum(r["boundary"] for r in group),
+            ops_mean=round(statistics.mean(r["ops"] for r in group), 2),
+            ops_min=min(r["ops"] for r in group),
+            errors=sum(r["errors"] for r in group),
+        )
+        for kind in ("read", "update"):
+            v = [r[f"{kind}_p99_ms"] for r in group if f"{kind}_p99_ms" in r]
+            if v:
+                summary[f"{kind}_p99_median_ms"] = round(statistics.median(v), 4)
+                summary[f"{kind}_p99_worst_ms"] = max(v)
+        result[phase] = summary
+    return result
+
+
+def props(db, nodes, t, load=False):
+    shared = {
+        "recordcount": t["gb"] * 1_000_000,
+        "fieldcount": 10,
+        "fieldlength": 100,
+        "status.interval": INTERVAL,
+        "measurementtype": "hdrhistogram",
+        "measurement.interval": "both" if t["target"] and not load else "op",
+        "readallfields": "true",
+        "requestdistribution": t["distribution"],
+    }
+    if not load:
+        ratio = {"A": 0.5, "B": 0.95, "C": 1.0}[t["workload"]]
+        shared.update(
+            operationcount=2_000_000_000,
+            readproportion=ratio,
+            updateproportion=round(1 - ratio, 2),
+            scanproportion=0,
+            insertproportion=0,
+        )
+    extra = db.properties(nodes, t)
+    if set(shared) & set(extra):
+        raise LabError("Το binding αλλάζει κοινή ρύθμιση YCSB")
+    return {**shared, **extra}
+
+
+def home(db):
+    """Allow independent dependency trees per binding, with the original layout as fallback."""
+    scoped = YCSB / db.key
+    return scoped if (scoped / "lib").is_dir() else YCSB
+
+
+def preflight(db):
+    import zipfile
+
+    if not shutil.which("java") or not (home(db) / "workloads" / "workloadb").is_file():
+        raise LabError("Λείπει η Java ή το YCSB. Τρέξε ./setup-client.sh")
+    wanted = db.binding.replace(".", "/") + ".class"
+    for jar in (home(db) / "lib").glob("*.jar"):
+        with zipfile.ZipFile(jar) as archive:
+            if wanted in archive.namelist():
+                return
+    raise LabError(f"Λείπει το YCSB binding {db.binding}. Έλεγξε το YCSB_HOME.")
+
+
+def spawn(db, nodes, t, load=False):
+    threads = t["load_threads"] if load else t["threads"]
+    args = [
+        shutil.which("java"),
+        "-Duser.language=en",
+        "-Duser.country=US",
+        "-Xmx4g",
+        "-cp",
+        str(home(db) / "lib" / "*"),
+        "site.ycsb.Client",
+        "-load" if load else "-t",
+        "-db",
+        db.binding,
+        "-P",
+        str(home(db) / "workloads" / "workloadb"),
+        "-threads",
+        str(threads),
+        "-s",
+    ]
+    if t["target"] and not load:
+        args.extend(["-target", str(t["target"])])
+    for key, value in props(db, nodes, t, load).items():
+        args.extend(["-p", f"{key}={value}"])
+    return subprocess.Popen(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        bufsize=1,
+        start_new_session=True,
+    )
+
+
+def kill(p):
+    if p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait()
+
+
+def load(db, nodes, t, path):
+    JOB.say(f"Φόρτωση {t['gb']} GB με {t['load_threads']} threads")
+    p = spawn(db, nodes, t, True)
+    messages = queue.SimpleQueue()
+
+    def read():
+        try:
+            for line in p.stdout:
+                messages.put(line)
+        finally:
+            messages.put(None)
+
+    th = threading.Thread(target=read, daemon=True)
+    th.start()
+    start = time.monotonic()
+    tail = []
+    errors = 0
+    inserted = 0
+    last = 0
+    try:
+        with path.open("w", encoding="utf-8") as log:
+            while True:
+                JOB.checkpoint()
+                try:
+                    line = messages.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                log.write(line)
+                tail = (tail + [line.strip()])[-16:]
+                if m := re.search(
+                    r"\[INSERT-FAILED: Count=(\d+)|^\[INSERT-FAILED\], Operations, (\d+)",
+                    line,
+                ):
+                    errors = max(errors, int(m[1] or m[2]))
+                if m := re.match(r"^\[INSERT\], Return=OK, (\d+)", line):
+                    inserted = int(m[1])
+                match = STATUS.match(line)
+                if match and time.monotonic() - last > 30:
+                    last = time.monotonic()
+                    JOB.say(
+                        f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3]} εγγραφές/s"
+                    )
+        if p.wait() or errors or inserted != t["gb"] * 1_000_000:
+            raise LabError(
+                f"Η φόρτωση απέτυχε ({inserted} επιτυχίες, {errors} λάθη). Δες το load.log.\n"
+                + "\n".join(tail)[-640:]
+            )
+    finally:
+        kill(p)
+        th.join()
+        p.stdout.close()
+    JOB.say(f"Η φόρτωση πήρε {(time.monotonic() - start) / 60:.1f} λεπτά.")
+
+
+class Traffic:
+    """Independent log reader keeps recording while a topology change blocks."""
+
+    def __init__(self, db, nodes, t, path, origin):
+        self.condition = threading.Condition()
+        self.origin = origin
+        self.intended = t["target"] > 0
+        self.path = path
+        self.tail = []
+        self.failure = None
+        self.process = spawn(db, nodes, t)
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        try:
+            with self.path.open("w", encoding="utf-8") as log:
+                for line in self.process.stdout:
+                    log.write(line)
+                    log.flush()
+                    self.tail = (self.tail + [line.strip()])[-12:]
+                    row = parse_status(line, self.intended)
+                    if row is None:
+                        continue
+                    with self.condition:
+                        phase = JOB.phase
+                        if phase == "finish":
+                            continue
+                        prev = JOB.series[-1] if JOB.series else {}
+                        row.update(
+                            elapsed_s=round(time.monotonic() - self.origin, 4),
+                            phase=phase,
+                            boundary=int(
+                                phase == "after"
+                                and prev.get("phase") != "after"
+                                or phase == "transition"
+                                and prev.get("phase") != "transition"
+                            ),
+                        )
+                        JOB.series.append(row)
+                        self.condition.notify_all()
+        except Exception as exc:
+            self.failure = exc
+
+    def alive(self):
+        JOB.checkpoint()
+        if self.failure:
+            raise LabError(f"Αδυναμία ανάγνωσης YCSB • {self.failure}")
+        if self.process.poll() is not None:
+            raise LabError(
+                "Το YCSB σταμάτησε. Δες το ycsb.log.\n" + "\n".join(self.tail)[-800:]
+            )
+
+    def wait(self, seconds):
+        # Wait for full status windows. The first is a separate startup sample.
+        with self.condition:
+            baseline = JOB.series[-1]["sec"] if JOB.series else 0
+            limit = time.monotonic() + seconds + 120
+            while not JOB.series or JOB.series[-1]["sec"] - baseline < seconds:
+                self.alive()
+                if time.monotonic() > limit:
+                    raise LabError("Το YCSB δεν έδωσε μετρήσεις εντός του ορίου")
+                self.condition.wait(0.4)
+            self.alive()
+
+    def close(self):
+        kill(self.process)
+        self.reader.join()
+        self.process.stdout.close()
