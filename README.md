@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.8.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.9.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.8.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.8.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.9.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.9.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.8.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.9.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.8.0_all.deb
+sudo apt install ./dbmetron-installer_0.9.0_all.deb
 dbmetron-installer
 ```
 
@@ -37,7 +37,7 @@ dbmetron-installer
 4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
 5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
 
-Apache Cassandra is the only registered database in v0.8.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.9.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -58,7 +58,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.8.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.9.0.
 
 ```bash
 bash install.sh
@@ -66,7 +66,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.7.0
+### Upgrade from v0.3.0 through v0.8.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -126,7 +126,7 @@ The controller runs one job at a time. Standalone recordings and managed joins u
 | Node access | CQL, plus optional SSH | SSH with Docker access and CQL |
 | Resource measurements | Host CPU, RAM, and network with SSH | Host metrics and available cgroup v2 container metrics |
 | Cluster operations | Fixed topology | Start, stop, add, remove, and wipe |
-| Fresh data load | Creates a separate `dbmetron_<id>` keyspace | Replaces the `ycsb` keyspace and attempts to clear its snapshots |
+| Fresh data load | Removes confirmed, tracked datasets and creates a new `dbmetron_<id>` keyspace | Replaces the `ycsb` keyspace and attempts to clear its snapshots |
 
 The modes keep separate configurations and share one run history. The [Docker lab](#docker-lab) instructions cover managed clusters and topology changes.
 
@@ -136,7 +136,7 @@ The modes keep separate configurations and share one run history. The [Docker la
 | --- | --- |
 | Controller | macOS or Ubuntu, Bash, curl, tar, trusted CA certificates, internet access to GitHub and PyPI for downloads, and a writable home directory |
 | Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, Paramiko, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
-| Existing cluster | Cassandra 5.0.x, a single datacenter for the benchmark's `SimpleStrategy` keyspace, and permission to create a keyspace and table, insert, read, and update rows |
+| Existing cluster | Cassandra 5.0.x, a single datacenter for the benchmark's `SimpleStrategy` keyspace, and permission to inspect schema, create and drop benchmark keyspaces and tables, insert, read, and update rows |
 | Host monitoring | Linux, Python 3, `iproute2`, and SSH access by key or password from the controller to each node |
 | Operator | A modern browser and, for remote access, an SSH client |
 
@@ -297,19 +297,20 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 | Logical dataset | 1 GB · 1,000,000 records |
 | Workload | B · 95% reads and 5% updates |
 | Request distribution | Uniform |
-| Load threads / benchmark threads | 16 / 8 |
+| Calibration thread counts | 8, 16 for a short functional test |
+| Calibration sample | 1,000 records · 5 seconds · 5 repetitions per count |
 | Target throughput | 250 operations/s |
 | Replication factor / consistency | 1 / ONE |
 | Compression | Off |
 | Warmup / measurement | 10 s / 30 s |
 | Topology change | None |
 
-1. Check the target nodes, storage estimate, and whether DBMetron plans to load or reuse data.
-2. Click **Run experiment**. Confirm the new load when prompted.
+1. Check the target nodes, storage estimate and start conditions. Leave **Cold start** off for a standard run.
+2. Select **Run experiment**. Review the exact host and keyspace list before confirming. The controller resets previous benchmark data, calibrates the threads and loads a fresh dataset.
 3. In [03 · Monitor](http://127.0.0.1:8080/#monitor), follow the phase log, throughput, read and update p99, errors, and available host samples.
 4. In [04 · Results](http://127.0.0.1:8080/#results), expand the run. Check the error count and monitoring warnings before downloading the files.
 
-### Workloads and data reuse
+### Workloads and fresh datasets
 
 | YCSB workload | Reads | Updates | Useful for |
 | --- | ---: | ---: | --- |
@@ -319,24 +320,38 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 
 Choose uniform or Zipfian key selection. Cassandra settings include replication factor, consistency (`ONE`, `QUORUM`, or `ALL`), and optional LZ4 compression. Each record contains ten 100-byte fields. Keys, metadata, replication, compaction, and compression affect actual disk usage.
 
-In IP mode, a fresh load creates a new keyspace named `dbmetron_<id>`. Even workload C needs an initial insert phase. DBMetron can reuse the last successful dataset when node identities, logical size, replication factor, and compression match. Reuse preserves updates made by earlier runs.
+Every **Run experiment** starts with a clean benchmark dataset. The controller verifies cluster identity and requires confirmation before removing data. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset. Check the recorded keyspace in `run.json`.
+
+- **IP mode** tracks benchmark keyspaces for the exact set of registered Cassandra host IDs. DBMetron recognizes successful legacy runs and the saved dataset, then records new table IDs in `datasets.json`. It checks schema and available identity information before removal. A matching name prefix alone never authorizes deletion.
+- **Managed Docker** reserves `ycsb` for the experiment. After confirming removal, DBMetron checks the schema, drops that keyspace if present and attempts to clear its snapshots.
+- **Run calibration only** leaves the experiment dataset in place. Host recordings and node joins do not run calibration or reset the dataset.
 
 > [!WARNING]
-> Test keyspaces remain on the cluster after a run, including failed or cancelled loads. Check `test.keyspace` in the run's `run.json` before manually removing an unused test keyspace. If you removed the current dataset outside DBMetron, select **Load a fresh dataset** for the next run.
+> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, untracked data, old snapshots in IP mode and operating system caches may remain. A fresh dataset does not guarantee an empty disk or cold caches.
 
 ## Automatic thread calibration
 
-Find separate **Load threads** and **Benchmark threads** values for a particular cluster and workload. Use a dedicated test cluster with free disk space. Calibration generates real writes and uncapped traffic.
+Every Cassandra experiment selects **Load threads** and **Benchmark threads** independently on the starting topology. The controller applies both automatically, records them in `run.json` and saves the most recent pair for the connection mode in `thread-settings.json`. The dashboard displays that pair for matching nodes. The next experiment always measures again.
 
-1. Connect the nodes, then select your workload, distribution, replication, consistency and compression in **Experiment**. Set the topology change to **None**.
-2. In **Automatic thread calibration**, enter 2–12 distinct counts between 1 and 512. The default sweep tests 1, 2, 4, 8, 16, 32 and 64 threads, with 100,000 records per load, 30 seconds per benchmark and three repetitions.
-3. Select **Calibrate threads**, review the nodes and estimated work, then confirm. The defaults run 21 loads and 21 benchmarks. Follow progress in **Monitor**.
-4. Choose **Apply recommended threads** to copy both winners into the experiment. This leaves the rate target unchanged. Set the target to **0** for an uncapped experiment. Start the experiment separately.
-5. In **Results**, inspect `calibration.csv`, `run.json` and `ycsb.log`. If a winner is at the edge of the range, extend the sweep within your resource budget. Confirm the result with a representative dataset and a longer run.
+1. Choose the workload, distribution, replication, consistency and compression. Leave the final target at **0** for an uncapped measurement, or choose a positive rate for the experiment. Calibration always runs uncapped.
+2. Under **Automatic thread calibration**, choose 2–13 distinct counts between 1 and 4,096. Defaults double from 1 through 4,096. Set the sample size and duration. Defaults are 100,000 records per load and 30 seconds per benchmark.
+3. Each count receives **five samples**. A failed trial stops escalation in that phase and disqualifies its count. A phase with no eligible count stops the experiment. Of the eligible counts, the highest median operations per second wins. Ties favor fewer threads. p99 is reported without a threshold.
+4. The search stops after three consecutive counts without a 3% gain over the last significant improvement. For example, if throughput levels off at 16, DBMetron tests 32, 64 and 128, then skips 256 through 4,096. The two phases stop independently.
+5. Review the medians, failures and skipped counts in **Monitor** or **Results**. The highest tested median is specific to the workload and controller. Recheck with representative data before drawing performance conclusions.
 
-DBMetron selects the **highest median operations per second** in each phase. A count must finish every repetition successfully. Exact ties favor fewer threads. The table reports p99 for comparison with **no p99 threshold**. The recommendation applies to the tested counts, workload, hardware and client capacity. Recalibrate after changing them.
+At the defaults a full sweep can run 65 loads and 65 benchmarks. That is up to 6.5 million inserted records before the main load. High thread counts can exhaust the controller's memory or OS thread limit. Narrow the range to fit the lab. DBMetron creates a temporary `dbmetron_tune_*` keyspace and attempts to drop it on completion, failure or cancellation. Check `calibration.cleanup` in the experiment's `run.json` after interruptions. Cassandra snapshots may retain data after a drop.
 
-The controller creates a disposable `dbmetron_tune_*` keyspace on the selected cluster and attempts to drop it on completion, failure or cancellation. It leaves the experiment dataset alone. Check `cleanup` in `run.json` after interruptions. Cassandra snapshots may retain data after a drop. See the [measurement protocol](docs/measurements.md#thread-calibration) for trial order and interpretation.
+### Cold start
+
+Enable **Experiment → Start conditions → Cold start** for a Cassandra process restart after the fresh load. In IP mode, connect with SSH monitoring enabled and register every cluster member. Supply per-node sudo passwords if required. Only confirm when a service interruption is acceptable.
+
+DBMetron checks restart access and node identities before removing data, restarts one Cassandra service or container at a time, verifies readiness and CQL identity, and records the elapsed time per node in `cold_restarts`. A failed readiness check stops the sequence. A cancellation cannot undo an issued restart.
+
+The first YCSB status interval counts toward the baseline. Warmup is zero. This procedure restarts the Cassandra JVM and leaves OS page caches and saved Cassandra cache files intact. Use the same start conditions when comparing runs.
+
+### Live YCSB progress
+
+**Monitor** shows the last 70 output lines during calibration, loading and measurement. Clear **Follow output** to pause the view. The stage bar uses reported record counts during inserts and elapsed YCSB seconds during timed phases. The overall estimate assigns 25% to each calibration phase, 25% to loading and the remaining 25% to measurement and final checks. It can advance in jumps after early stopping. Unknown-duration steps such as restarts may hold the estimate steady. Only a successful run reaches 100%.
 
 ## Hardware inventory
 
@@ -358,6 +373,8 @@ The controller saves each run under `labdata/runs/<run_id>/` by default. The das
 | `resources.csv` | One row per monitored host and sample interval, present when host monitoring runs |
 | `ycsb.log` | Raw YCSB output from the measurement process |
 | `load.log` | Raw output from a fresh dataset load |
+| `calibration.csv` | Per-trial throughput, latency, thread count and outcome |
+| `calibration.log` | YCSB output from automatic calibration. Standalone calibration uses `ycsb.log`. |
 
 A cancelled or failed run may contain partial files. Before sharing results, review the exports for IP addresses, usernames, and local paths.
 
@@ -392,7 +409,7 @@ PY
 ### How to interpret the measurements
 
 - **Timing.** YCSB reports every five seconds. The collector samples at approximately the same interval and at phase changes. Both CSVs use `elapsed_s` relative to the controller's measurement start. Align samples by time and phase, since the files can have different row counts.
-- **Phases.** Startup and optional warmup precede `before`, the main measurement for a fixed cluster. Managed changes add `transition` and optionally `after`. The workload summary excludes startup and warmup. A reporting window belongs to the phase active when it arrives. Inspect `boundary=1` for windows that may span a topology change.
+- **Phases.** In standard runs, startup and optional warmup precede `before`, the main measurement for a fixed cluster. Managed changes add `transition` and optionally `after`. The workload summary excludes startup and warmup. Cold starts go directly to the baseline. A reporting window belongs to the phase active when it arrives. Inspect `boundary=1` for windows that may span a topology change.
 - **Latency.** A positive target uses the scheduled start of each operation (`intended`). A target of zero runs without a rate cap and uses the actual start (`observed`). Compare runs with the same latency definition.
 - **Percentiles.** `series.csv` records available read and update latency statistics in milliseconds, including p90, p99, p99.9, and p99.99. The phase summary reports the median and maximum of interval p99 values. **Neither value is a whole-run p99.** A missing percentile means no value was available for that operation and interval.
 - **Host scope.** CPU and RAM cover the entire host. RX and TX include all traffic on the interface associated with the configured IP. Network rates are in Mbit/s and RAM is in MiB. Resource means are weighted by sample duration.
@@ -486,7 +503,7 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 | SSH check fails | Verify the host fingerprint, user, port and credentials. Re-enter the login password if the session expired. Load a passphrase-protected identity into its agent. |
 | APT installation fails | Check the selected host's sudo policy, package repositories and APT locks. Enter the sudo password for the selected account if required. |
 | Missing CPU or network samples | Check `measurement.host_monitoring`, SSH access, Python 3, `iproute2`, and whether the supplied IP belongs to a local interface on the node. |
-| Load fails or a reused table is missing | Inspect `load.log` or `ycsb.log`, check free space, and verify the recorded keyspace. Request a fresh load if needed. |
+| Load fails or the table is missing | Inspect `load.log` or `ycsb.log`, check free space, and verify the recorded keyspace. Review the reset list before retrying. |
 | Throughput stays below target | Inspect operation errors and controller CPU and network use before attributing the limit to Cassandra. |
 
 ## Development

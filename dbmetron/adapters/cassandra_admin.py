@@ -110,6 +110,8 @@ def execute(node, mode, row, action, args):
     kind = args["kind"]
     secret = args.get("sudo_password")
     params = dict(action=action, kind=kind)
+    if args.get("expected_host_id"):
+        params["expected_host_id"] = args["expected_host_id"]
     if not row["python"]:
         raise LabError(
             "Install Python 3 under SSH monitoring setup and check this node again."
@@ -175,7 +177,9 @@ def execute(node, mode, row, action, args):
         text = sh(
             node,
             command,
-            timeout={"install": 2100, "restart": 900}.get(action, 90),
+            timeout={"install": 2100, "restart": 900, "cold_check": 300}.get(
+                action, 90
+            ),
             sudo_password=secret,
             **({"payload": json.dumps(params) + "\n"} if secure_input else {}),
         )

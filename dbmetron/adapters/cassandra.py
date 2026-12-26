@@ -281,6 +281,21 @@ class Cassandra(Adapter):
             "cassandra.writeconsistencylevel": t["cl"],
         }
 
+    def check_space(self, nodes, t):
+        need = t["gb"] * t["rf"] / len(nodes) * 2
+        for n in nodes:
+            out = sh(n, f"df -BG --output=avail {n['data_dir']} | tail -1")
+            free = int(re.sub(r"\D", "", out) or 0)
+            if free < need:
+                raise LabError(
+                    f"{n['name']} • {free} GB free. Approximately {need:.0f} GB required "
+                    "(data and compaction space)."
+                )
+
+    def clear_snapshots(self, nodes):
+        for n in nodes:
+            nodetool(n, "clearsnapshot --all ycsb", check=False)
+
     def prepare(self, nodes, t):
         n0 = nodes[0]
         JOB.say(f"Creating the ycsb keyspace with RF={t['rf']}")
@@ -296,19 +311,7 @@ class Cassandra(Adapter):
                 200,
             )
 
-        need = t["gb"] * t["rf"] / len(nodes) * 2
-        for n in nodes:
-            out = sh(n, f"df -BG --output=avail {n['data_dir']} | tail -1")
-            free = int(re.sub(r"\D", "", out) or 0)
-            if free < need:
-                raise LabError(
-                    f"{n['name']} • {free} GB free. Approximately {need:.0f} GB required "
-                    "(data and compaction space)."
-                )
-        # Perform disk checks before replacing the benchmark keyspace.
-        cql("DROP KEYSPACE IF EXISTS ycsb;")
-        for n in nodes:
-            nodetool(n, "clearsnapshot --all ycsb", check=False)
+        self.check_space(nodes, t)
         cql(
             "CREATE KEYSPACE ycsb WITH replication = "
             f"{{'class':'SimpleStrategy','replication_factor':{t['rf']}}};"

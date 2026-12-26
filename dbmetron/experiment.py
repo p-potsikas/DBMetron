@@ -4,11 +4,12 @@ import csv
 import time
 from datetime import datetime, timezone
 
-from . import __version__, environment
+from . import __version__, cold, environment
+from .adapters import fresh
 from .job import JOB, Cancelled
 from .metrics import Monitor
 from .remote import net_bytes
-from .settings import INTERVAL, LabError, write_json
+from .settings import INTERVAL, LabError, read_json, write_json
 from .workloads import ycsb
 
 
@@ -63,12 +64,18 @@ def measure(store, nodes, peer, t, meta, out):
     participants = nodes + ([peer] if t["action"] == "add" else [])
     origin = time.monotonic()
     meta["measurement_start_utc"] = utc()
-    JOB.phase = "startup"
+    JOB.phase = "before" if t.get("cold_start") else "startup"
     if not meta["measurement"]["host_monitoring"]:
         participants = []
         JOB.say("SSH monitoring is off. Only YCSB metrics will be recorded.")
     monitor = Monitor(
-        participants, db.container, out / "resources.csv", origin, meta["id"], db.key
+        participants,
+        db.container,
+        out / "resources.csv",
+        origin,
+        meta["id"],
+        db.key,
+        **({"initial_phase": "before"} if t.get("cold_start") else {}),
     )
     traffic = None
 
@@ -80,16 +87,26 @@ def measure(store, nodes, peer, t, meta, out):
         )
 
     try:
+        if t.get("cold_start"):
+            phase("before")
+        JOB.step(f"Starting benchmark · {t['threads']} threads", 75, 75)
         traffic = ycsb.Traffic(db, nodes, t, out / "ycsb.log", origin)
-        traffic.wait(INTERVAL)
+        if not t.get("cold_start"):
+            traffic.wait(INTERVAL)
+        split = 92 if peer else 99
         if t["warmup"]:
             phase("warmup")
             JOB.say(f"Warmup • {t['warmup']} s")
-            traffic.wait(t["warmup"])
-        phase("before")
+            traffic.wait(t["warmup"], progress=("Warmup", 75, 80))
+        if not t.get("cold_start"):
+            phase("before")
         JOB.say(f"Baseline measurement • {t['before']} s")
-        traffic.wait(t["before"])
+        traffic.wait(
+            t["before"],
+            progress=("Baseline measurement", 80 if t["warmup"] else 75, split),
+        )
         if peer:
+            JOB.step("Topology change", split, split)
             phase("transition")
             transition(store, nodes, peer, meta["cluster"], t, result)
             traffic.alive()
@@ -98,7 +115,7 @@ def measure(store, nodes, peer, t, meta, out):
                 JOB.say(f"Post-change measurement • {t['after']} s")
                 # The first report may contain the tail of the transition.
                 traffic.wait(1)
-                traffic.wait(t["after"])
+                traffic.wait(t["after"], progress=("Post-change measurement", 93, 99))
         traffic.alive()
     finally:
         JOB.phase = "finish"
@@ -131,7 +148,51 @@ def measure(store, nodes, peer, t, meta, out):
         raise LabError("No baseline measurement was recorded.")
 
 
-def run(store, t):
+def scope(store):
+    return sorted(
+        n.get("host_id") or n["ip"]
+        for n in (store.node(name) for name in store.state()["active"])
+    )
+
+
+def saved_threads(store):
+    data = read_json(store.home / "thread-settings.json", {})
+    return data if data and data.get("scope") == scope(store) else None
+
+
+def autotune(store, t, nodes, meta, out):
+    from . import calibration
+
+    if store.mode == "managed":
+        store.db.check_space(nodes, t)
+    JOB.phase = "reset"
+    JOB.step("Clearing previous benchmark data", 0, 0)
+    meta["removed_keyspaces"] = fresh.reset(store, nodes, t["reset"])
+    if store.mode == "managed" and meta["removed_keyspaces"]:
+        store.db.clear_snapshots(nodes)
+    JOB.checkpoint()
+    chosen = calibration.run(
+        store, {**t, "action": "none", "node": None}, t["calibration"], parent=meta
+    )
+    t.update(chosen)
+    settings = dict(
+        **chosen,
+        scope=scope(store),
+        run_id=meta["id"],
+        workload=t["workload"],
+        distribution=t["distribution"],
+        saved=utc(),
+    )
+    write_json(store.home / "thread-settings.json", settings)
+    JOB.say(
+        f"Saved and applied • load {t['load_threads']} · benchmark {t['threads']} threads"
+    )
+    write_json(out / "run.json", meta)
+    JOB.checkpoint()
+    store.db.preflight(nodes, t, store.db.status(nodes[0]))
+
+
+def run(store, t, passwords=None):
     cfg = store.config()
     db = store.db
     nodes = [store.node(name) for name in store.state()["active"]]
@@ -140,6 +201,7 @@ def run(store, t):
     out = store.runs / run_id
     out.mkdir()
     JOB.run_id = run_id
+    JOB.step("Preparing experiment", 0, 0)
     monitoring = store.mode == "managed" or bool(cfg["cluster"].get("ssh_user"))
     meta = dict(
         connection_mode=store.mode,
@@ -184,22 +246,45 @@ def run(store, t):
             meta["images"] = {n["name"]: db.image(n) for n in nodes}
         meta["status_before"] = db.status(nodes[0])
         db.preflight(nodes, t, meta["status_before"])
+        if t.get("cold_start"):
+            JOB.say("Checking SSH, restart permissions and Cassandra identities")
+            targets = cold.check(store, nodes, passwords)
         if t["action"] == "add":
             db.stage(peer, cfg["cluster"])
         for n in nodes:
             db.tune(n, cfg["cluster"])
+        if "calibration" in t:
+            autotune(store, t, nodes, meta, out)
         if plan(store, t)["load"]:
             JOB.phase = "load"
             store.update(dataset=None)
+            JOB.step(
+                f"Loading dataset · {t['load_threads']} threads",
+                50,
+                75,
+                t["gb"] * 1_000_000,
+                "records",
+            )
             db.prepare(nodes, t)
+            if "calibration" in t and store.mode == "ip":
+                fresh.remember(store, nodes, t["keyspace"])
+            JOB.checkpoint()
             ycsb.load(db, nodes, t, out / "load.log")
             db.loaded(nodes)
             store.update(dataset=dataset(db, t))
         else:
             JOB.say(f"Reusing the existing dataset • {t['gb']} GB")
             db.settle(nodes)
+        if t.get("cold_start"):
+            meta["cold_restarts"] = []
+            cold.restart(store, targets, passwords, meta["cold_restarts"])
+            passwords.clear()
+            db.preflight(nodes, t, db.status(nodes[0]))
+            for n in nodes:
+                db.tune(n, cfg["cluster"])
         measure(store, nodes, peer, t, meta, out)
         JOB.phase = "settle"
+        JOB.step("Final checks", 99, 99)
         if peer:
             if t["action"] == "add":
                 db.tune(peer, cfg["cluster"])
@@ -219,6 +304,8 @@ def run(store, t):
         meta.update(status="error", error=str(exc))
         raise
     finally:
+        if passwords:
+            passwords.clear()
         meta.update(ended=utc(), active_after=store.state()["active"])
         write_json(out / "run.json", meta)
         JOB.phase = "finish"

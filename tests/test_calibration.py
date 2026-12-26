@@ -33,7 +33,7 @@ class Calibration(unittest.TestCase):
             c.validate(store, data)
         data["confirm_calibration"] = True
         self.assertEqual(c.validate(store, data)[0]["target"], 0)
-        for threads in ([1], [1, 1], [True, 2], [0, 2], [1, 513], ["x", 4]):
+        for threads in ([1], [1, 1], [True, 2], [0, 2], [1, 4097], ["x", 4]):
             with self.assertRaises(LabError):
                 c.validate(
                     store, {**data, "calibration": dict(OPTIONS, threads=threads)}

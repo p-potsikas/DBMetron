@@ -4,8 +4,6 @@ import csv
 import math
 import secrets
 import statistics
-import subprocess
-import time
 from datetime import datetime
 
 from . import __version__, environment
@@ -16,6 +14,12 @@ from .job import JOB, Cancelled
 from .settings import LabError, integer, write_json
 from .workloads import ycsb
 
+DEFAULTS = dict(
+    threads=[2**n for n in range(13)], records=100000, seconds=30, repeats=5
+)
+GAIN = 0.03
+PATIENCE = 3
+
 
 def validate(store, data):
     if store.db.key != "cassandra" or data.get("confirm_calibration") is not True:
@@ -23,18 +27,26 @@ def validate(store, data):
     if data.get("action", "none") != "none":
         raise LabError("Choose a fixed topology for calibration.")
     t = store.test(data)
-    options = data.get("calibration")
+    return {**t, "target": 0}, settings(data.get("calibration"))
+
+
+def settings(options, automatic=False):
     if not isinstance(options, dict):
         raise LabError("Review calibration settings.")
     raw = options.get("threads")
-    if not isinstance(raw, list) or not 2 <= len(raw) <= 12:
-        raise LabError("Enter 2 to 12 thread counts.")
-    counts = sorted(integer(n, 1, 512, "Thread count") for n in raw)
+    if not isinstance(raw, list) or not 2 <= len(raw) <= 13:
+        raise LabError("Enter 2 to 13 thread counts.")
+    counts = sorted(integer(n, 1, 4096, "Thread count") for n in raw)
     if len(set(counts)) != len(counts):
         raise LabError("Each thread count must be different.")
-    return {**t, "target": 0}, dict(
+    if automatic and options.get("repeats") != 5:
+        raise LabError("Experiments require five samples per count.")
+    records = integer(options.get("records"), 1000, 10000000, "Sample records")
+    if records < counts[-1]:
+        raise LabError("Choose at least one load record per thread.")
+    return dict(
         threads=counts,
-        records=integer(options.get("records"), 1000, 10000000, "Sample records"),
+        records=records,
         seconds=integer(options.get("seconds"), 5, 600, "Benchmark duration"),
         repeats=integer(options.get("repeats"), 1, 5, "Repetitions"),
     )
@@ -97,22 +109,35 @@ def result(output, code, load, options):
 
 def trial(db, nodes, test, options, load, log):
     p = ycsb.spawn(db, nodes, test, load, calibration=options)
-    deadline = time.monotonic() + (1800 if load else options["seconds"] + 120)
+    stats = []
     try:
-        while True:
-            JOB.checkpoint()
-            try:
-                output, _ = p.communicate(timeout=0.5)
-                break
-            except subprocess.TimeoutExpired:
-                if time.monotonic() > deadline:
-                    return dict(ok=False, reason="Trial timed out")
-        log.write(output)
-        log.flush()
-        return result(output, p.returncode, load, options)
-    finally:
-        ycsb.kill(p)
-        p.stdout.close()
+        with ycsb.lines(p, 1800 if load else options["seconds"] + 120) as stream:
+            for line in stream:
+                log.write(line)
+                log.flush()
+                if line.startswith("[") and "], " in line:
+                    stats.append(line)
+            return result("".join(stats), p.wait(), load, options)
+    except TimeoutError:
+        return dict(ok=False, reason="Trial timed out")
+
+
+def stop_reason(scores, counts):
+    """Compare successive medians against the last meaningful improvement."""
+    by_count = {x["threads"]: x["ops"] for x in scores}
+    reference = 0
+    stale = 0
+    for n in counts:
+        if n not in by_count:
+            return f"Stopped at {n} threads after an unsuccessful trial."
+        if by_count[n] >= reference * (1 + GAIN):
+            reference = by_count[n]
+            stale = 0
+        else:
+            stale += 1
+        if stale >= PATIENCE:
+            return f"Saturation at {n} threads · {PATIENCE} steps without a {GAIN:.0%} gain."
+    return ""
 
 
 def rank(rows, options, phase):
@@ -130,8 +155,10 @@ def rank(rows, options, phase):
     return sorted(scores, key=lambda r: (-r["ops"], r["threads"]))
 
 
-def run(store, t, opts):
-    JOB.kind = "calibration"
+def run(store, t, opts, parent=None):
+    automatic = parent is not None
+    if not automatic:
+        JOB.kind = "calibration"
     JOB.phase = "prepare"
     db = IP_ADAPTERS["cassandra"]
     nodes = [dict(store.node(name)) for name in store.state()["active"]]
@@ -140,11 +167,15 @@ def run(store, t, opts):
     keyspace = "dbmetron_tune_" + secrets.token_hex(10)
     test = {**t, "target": 0, "keyspace": keyspace}
     run_id = f"{datetime.now():%Y%m%d-%H%M%S-%f}_cassandra_calibration"
+    if automatic:
+        run_id = parent["id"]
     out = store.runs / run_id
-    out.mkdir()
+    if not automatic:
+        out.mkdir()
     JOB.run_id = run_id
     rows = []
     scores = {}
+    stops = {}
     meta = dict(
         id=run_id,
         engine=db.key,
@@ -156,17 +187,24 @@ def run(store, t, opts):
         nodes=[environment.public_fields(n) for n in nodes],
         test=test,
         options=opts,
-        result=dict(trials=rows, scores=scores),
+        result=dict(trials=rows, scores=scores, stops=stops),
+        policy=dict(minimum_gain=GAIN, patience=PATIENCE),
         status="running",
         complete=False,
         cleanup="not created",
     )
+
+    if automatic:
+        parent["calibration"] = meta
+    log_name = "calibration.log" if automatic else "ycsb.log"
 
     def publish():
         JOB.calibration = dict(
             active=[n["name"] for n in nodes],
             profile=store.config().get("profile"),
             options=opts,
+            automatic=automatic,
+            stops=stops.copy(),
             trials=list(rows),
             scores=scores.copy(),
             complete=meta["complete"],
@@ -176,7 +214,7 @@ def run(store, t, opts):
             cl=t["cl"],
             compression=t["compression"],
         )
-        write_json(out / "run.json", meta)
+        write_json(out / "run.json", parent if automatic else meta)
 
     publish()
     try:
@@ -189,7 +227,7 @@ def run(store, t, opts):
         JOB.checkpoint()
         with (
             session(nodes[0]) as conn,
-            (out / "ycsb.log").open("w", encoding="utf-8") as log,
+            (out / log_name).open("w", encoding="utf-8") as log,
         ):
             conn.execute(
                 f"CREATE KEYSPACE {keyspace} WITH replication = {{'class':'SimpleStrategy','replication_factor':{t['rf']}}}",
@@ -206,12 +244,23 @@ def run(store, t, opts):
                 )
                 tables = {}
                 for phase in ("load", "benchmark"):
-                    JOB.phase = phase
+                    JOB.phase = "tune_" + phase
                     load = phase == "load"
-                    for repeat in range(1, opts["repeats"] + 1):
-                        counts = opts["threads"]
-                        for n in counts if repeat % 2 else reversed(counts):
+                    span = 25 if automatic else 49
+                    offset = 0 if load else span
+                    counts = opts["threads"]
+                    width = span / (len(counts) * opts["repeats"])
+                    for i, n in enumerate(counts):
+                        for repeat in range(1, opts["repeats"] + 1):
                             JOB.checkpoint()
+                            start = offset + width * (i * opts["repeats"] + repeat - 1)
+                            JOB.step(
+                                f"Calibrating {phase} · {n} threads · sample {repeat}/{opts['repeats']}",
+                                start,
+                                start + width,
+                                opts["records"] if load else opts["seconds"],
+                                "records" if load else "seconds",
+                            )
                             if load:
                                 table = f"trial_{repeat}_{n}"
                                 conn.execute(
@@ -245,15 +294,28 @@ def run(store, t, opts):
                                     **row,
                                 )
                             )
+                            scores[phase] = rank(rows, opts, phase)
                             publish()
-                    scores[phase] = rank(rows, opts, phase)
+                            if not row["ok"]:
+                                break
+                        reason = stop_reason(scores[phase], counts[: i + 1])
+                        if reason:
+                            stops[phase] = dict(reason=reason, skipped=counts[i + 1 :])
+                            JOB.say(phase.title() + " · " + reason)
+                            publish()
+                            break
                     if not scores[phase]:
                         raise LabError(
-                            f"No {phase} count completed all repetitions successfully. Check ycsb.log."
+                            f"No {phase} count completed all repetitions successfully. Check {log_name}."
                         )
                     JOB.say(f"Best {phase} · {scores[phase][0]['threads']} threads")
                     publish()
             finally:
+                JOB.step(
+                    "Removing calibration data",
+                    50 if automatic else 98,
+                    50 if automatic else 98,
+                )
                 try:
                     conn.execute(f"DROP KEYSPACE {keyspace}", timeout=120)
                     meta["cleanup"] = "removed"
@@ -290,3 +352,7 @@ def run(store, t, opts):
             writer.writeheader()
             writer.writerows(rows)
         publish()
+    return {
+        "load_threads": scores["load"][0]["threads"],
+        "threads": scores["benchmark"][0]["threads"],
+    }

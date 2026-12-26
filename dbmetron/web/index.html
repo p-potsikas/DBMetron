@@ -268,11 +268,16 @@
         <section id="calibrationPanel">
           <h2>Automatic thread calibration</h2>
           <p>
-            Find the highest median throughput separately for loading and benchmarking. Each candidate
-            must complete every repetition without errors. p99 is reported without a limit.
+            Every experiment tests five samples per count, saves the best load and benchmark settings,
+            and applies both automatically. Ranking uses median throughput without a p99 limit.
           </p>
-          <div class="grid">
-            <label>Thread counts<input id="threadRange" value="1, 2, 4, 8, 16, 32, 64" /></label>
+          <p id="savedTune" class="notice"></p>
+          <label
+            >Thread counts · tested in ascending order<input
+              id="threadRange"
+              value="1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096"
+          /></label>
+          <div class="grid three">
             <label
               >Records per load<input
                 type="number"
@@ -291,15 +296,32 @@
                 value="30"
                 id="sampleSeconds"
             /></label>
-            <label
-              >Repetitions<input type="number" min="1" max="5" required value="3" id="sampleRepeats"
-            /></label>
+            <label>Samples per count<input type="number" value="5" readonly id="sampleRepeats" /></label>
           </div>
           <p class="mut">
-            Uses your workload, distribution and Cassandra options with no rate cap. Runs on a temporary
-            dataset at fixed topology. Large samples can generate substantial disk and network activity.
+            Each phase stops after three steps without a 3% gain or on a failed trial. High counts can
+            exhaust client resources. Calibration runs without a rate cap.
           </p>
-          <button id="calibrate">Calibrate threads</button>
+          <button id="calibrate">Run calibration only</button>
+        </section>
+        <section id="startPolicy">
+          <h2>Start conditions</h2>
+          <p>
+            Every experiment removes the confirmed benchmark data and loads a fresh dataset. Calibration
+            uses a separate temporary keyspace.
+          </p>
+          <label class="check"
+            ><input id="coldStart" type="checkbox" />Cold start · restart Cassandra after loading</label
+          >
+          <div id="coldDetail" hidden>
+            <p class="mut">
+              Requires SSH to every cluster member. Restarts one Cassandra service or container at a time
+              and measures from the first YCSB interval with no warmup. OS caches remain intact. Service
+              may be interrupted.
+            </p>
+            <div class="grid" id="coldPasswords"></div>
+            <p class="mut">Leave blank for passwordless access. Passwords are used only for this run.</p>
+          </div>
         </section>
         <section id="specificSection">
           <h2 id="dbtitle"></h2>
@@ -326,6 +348,29 @@
           </div>
           <button class="red" id="cancel" disabled>Cancel job</button>
         </div>
+        <section id="liveYcsb" hidden>
+          <div class="section-title">
+            <h2>Experiment progress</h2>
+            <strong id="overallPct"></strong>
+          </div>
+          <progress
+            id="overallBar"
+            max="100"
+            value="0"
+            aria-label="Estimated overall progress"
+          ></progress>
+          <div class="section-title"><strong id="stepTitle"></strong><span id="stepDetail"></span></div>
+          <progress id="stepBar" max="100" aria-label="Current stage progress"></progress>
+          <div class="section-title">
+            <h3>Live YCSB output</h3>
+            <label class="check"><input type="checkbox" id="followOutput" checked />Follow output</label>
+          </div>
+          <pre id="ycsbStream" tabindex="0" aria-label="Latest YCSB lines"></pre>
+          <p class="mut">
+            Overall progress estimates completed stages. Each load uses reported operations and each
+            timed phase uses elapsed YCSB seconds. Ignore YCSB's own time estimates for timed runs.
+          </p>
+        </section>
         <section id="liveTune" hidden>
           <h2>Thread calibration</h2>
           <div id="tuneReport"></div>

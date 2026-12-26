@@ -9,6 +9,7 @@ import statistics
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 
 from ..job import JOB
 from ..settings import INTERVAL, YCSB, LabError
@@ -169,9 +170,9 @@ def kill(p):
         p.wait()
 
 
-def load(db, nodes, t, path):
-    JOB.say(f"Loading {t['gb']} GB with {t['load_threads']} threads")
-    p = spawn(db, nodes, t, True)
+@contextmanager
+def lines(p, timeout=None):
+    """Stream process output without blocking cancellation on a silent JVM."""
     messages = queue.SimpleQueue()
 
     def read():
@@ -183,22 +184,54 @@ def load(db, nodes, t, path):
 
     th = threading.Thread(target=read, daemon=True)
     th.start()
+    deadline = time.monotonic() + timeout if timeout else None
+
+    def receive():
+        while True:
+            JOB.checkpoint()
+            if deadline and time.monotonic() > deadline:
+                raise TimeoutError
+            try:
+                line = messages.get(timeout=0.4)
+            except queue.Empty:
+                continue
+            if line is None:
+                return
+            report(line)
+            yield line
+
+    try:
+        yield receive()
+    finally:
+        kill(p)
+        th.join()
+        p.stdout.close()
+
+
+def report(line):
+    JOB.stream(line)
+    match = STATUS.match(line)
+    if match and JOB.progress:
+        unit = JOB.progress["unit"]
+        if unit == "records":
+            JOB.advance(int(match[2]), float(match[3].replace(",", "")))
+        elif unit == "seconds":
+            JOB.advance(int(match[1]), float(match[3].replace(",", "")))
+
+
+def load(db, nodes, t, path):
+    JOB.say(f"Loading {t['gb']} GB with {t['load_threads']} threads")
+    p = spawn(db, nodes, t, True)
     start = time.monotonic()
     tail = []
     errors = 0
     inserted = 0
     last = 0
-    try:
+    with lines(p) as stream:
         with path.open("w", encoding="utf-8") as log:
-            while True:
-                JOB.checkpoint()
-                try:
-                    line = messages.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-                if line is None:
-                    break
+            for line in stream:
                 log.write(line)
+                log.flush()
                 tail = (tail + [line.strip()])[-16:]
                 if m := re.search(
                     r"\[INSERT-FAILED: Count=(\d+)|^\[INSERT-FAILED\], Operations, (\d+)",
@@ -218,10 +251,7 @@ def load(db, nodes, t, path):
                 f"Load failed ({inserted} successful inserts, {errors} errors). Check load.log.\n"
                 + "\n".join(tail)[-640:]
             )
-    finally:
-        kill(p)
-        th.join()
-        p.stdout.close()
+    JOB.advance(inserted)
     JOB.say(f"Data load completed in {(time.monotonic() - start) / 60:.1f} minutes.")
 
 
@@ -234,6 +264,8 @@ class Traffic:
         self.intended = t["target"] > 0
         self.path = path
         self.tail = []
+        self.first_window = t.get("cold_start", False)
+        self.phase_start = 0
         self.failure = None
         self.process = spawn(db, nodes, t)
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -245,6 +277,7 @@ class Traffic:
                 for line in self.process.stdout:
                     log.write(line)
                     log.flush()
+                    JOB.stream(line)
                     self.tail = (self.tail + [line.strip()])[-12:]
                     row = parse_status(line, self.intended)
                     if row is None:
@@ -264,6 +297,8 @@ class Traffic:
                                 and prev.get("phase") != "transition"
                             ),
                         )
+                        if JOB.progress and JOB.progress["unit"] == "seconds":
+                            JOB.advance(row["sec"] - self.phase_start, row["ops"])
                         JOB.series.append(row)
                         self.condition.notify_all()
         except Exception as exc:
@@ -278,10 +313,16 @@ class Traffic:
                 "YCSB stopped. Check ycsb.log.\n" + "\n".join(self.tail)[-800:]
             )
 
-    def wait(self, seconds):
+    def wait(self, seconds, progress=None):
         # Wait for full status windows. The first is a separate startup sample.
         with self.condition:
             baseline = JOB.series[-1]["sec"] if JOB.series else 0
+            if progress:
+                if self.first_window:
+                    baseline = 0
+                    self.first_window = False
+                self.phase_start = baseline
+                JOB.step(*progress, seconds, "seconds")
             limit = time.monotonic() + seconds + 120
             while not JOB.series or JOB.series[-1]["sec"] - baseline < seconds:
                 self.alive()

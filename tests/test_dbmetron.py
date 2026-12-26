@@ -297,11 +297,36 @@ class Web(Fixture):
                     400,
                 )
             start.assert_not_called()
+            reset = self.client.post("/api/plan", json={}).get_json()["reset"]
+            self.assertEqual(reset["keyspaces"], ["ycsb"])
+            args = dict(confirm_load=True)
+            self.assertEqual(self.client.post("/api/test", json=args).status_code, 400)
+            args.update(confirm_calibration=True, confirm_reset=reset)
             self.assertEqual(
-                self.client.post("/api/test", json={"confirm_load": True}).status_code,
+                self.client.post(
+                    "/api/test", json={**args, "cold_start": True}
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/api/test",
+                    json={
+                        **args,
+                        "cold_start": True,
+                        "confirm_restart": reset["nodes"],
+                        "sudo_passwords": {reset["nodes"][0]: "test-secret"},
+                    },
+                ).status_code,
                 200,
             )
             start.assert_called_once()
+            t = start.call_args.args[-2]
+            self.assertTrue(t["reload"])
+            self.assertTrue(t["cold_start"])
+            self.assertEqual(t["warmup"], 0)
+            self.assertEqual(t["calibration"]["repeats"], 5)
+            self.assertNotIn("test-secret", str(t))
 
     def test_legacy_history_downloads(self):
         p = self.s.runs / "old_1"

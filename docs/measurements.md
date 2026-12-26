@@ -29,8 +29,8 @@ The browser is outside the measurement path. Keep the controller's capacity and 
 ## Timing and phases
 
 1. **Preparation.** Check the YCSB installation and cluster. For managed topology changes, stage the joining node's image or verify replication requirements for removal.
-2. **Load or reuse.** Each logical GB represents 1,000,000 records, each with ten 100-byte fields. Keys, metadata, replication, compression, and temporary files affect disk usage. The runner checks successful inserts before recording a fresh dataset as reusable. Managed Cassandra also flushes the table data and waits for pending compactions.
-3. **YCSB startup** (`startup`). Record the first status interval separately. Host monitoring starts here when enabled. The initial data load and final cleanup fall outside resource sampling.
+2. **Reset, calibrate and load.** Remove confirmed prior benchmark data, select thread counts using a disposable dataset and load a new table. Each logical GB represents 1,000,000 records, each with ten 100-byte fields. Keys, metadata, replication, compression, and temporary files affect disk usage. The runner checks successful inserts before starting measurement. Managed Cassandra also flushes the table data and waits for pending compactions.
+3. **YCSB startup** (`startup`). Standard runs record the first interval separately. With cold start, the controller restarts Cassandra after loading, records restart times and includes the first interval in the baseline. Host OS caches are retained. Host monitoring starts here when enabled. The initial data load and final cleanup fall outside resource sampling.
 4. **Warmup** (`warmup`). Optional. The CSV files retain startup and warmup samples. The main workload summary in `result.phases` excludes them.
 5. **Baseline** (`before`). Measure the initial topology. This is the only primary phase for a fixed cluster.
 6. **Transition** (`transition`). Keep generating load during a managed addition or removal. Addition covers launch and bootstrap until Cassandra reports CQL readiness. Removal waits for decommission to complete. The timer for `transition_seconds` starts after the initial network counter read and stops before the final read. Both reads occur within the wider transition phase.
@@ -103,7 +103,7 @@ For each phase and node, `result.resources` contains time-weighted means, peaks,
 
 ## Thread calibration
 
-Calibration is a pilot for selecting YCSB concurrency. The load phase writes a fresh table for each candidate and repetition. All benchmark trials then use the last successfully loaded table from the winning load count. Updates and cache state carry over between benchmark trials. Each phase alternates ascending and descending thread counts across repetitions. Each trial starts a new YCSB process with no separate warmup or rate target.
+Calibration is a pilot for selecting YCSB concurrency. The load phase writes a fresh table for each candidate and repetition. All benchmark trials then use the last successfully loaded table from the winning load count. Updates and cache state carry over between benchmark trials. Each phase processes counts in ascending order with five repetitions per count during automatic calibration. A failed trial ends escalation. Three counts without at least 3% cumulative improvement over the last qualifying median end that phase. The search can miss a later peak. Each trial starts a new YCSB process with no separate warmup or rate target.
 
 `calibration.csv` records phase, thread count, repetition, table, success, operations per second, p99 in milliseconds, operation count, elapsed seconds and failure reason. Throughput comes from YCSB's final overall report. Load latency uses INSERT p99. Benchmark latency uses the larger of the reported READ and UPDATE p99 values. The summary shows the worst trial p99 for each eligible count. These values are not a pooled percentile.
 
@@ -113,7 +113,7 @@ The highest median throughput among counts that completed all repetitions succes
 
 - Keep hardware, topology, logical data size, operation mix, key distribution, thread counts, target, phase durations, and warmup policy consistent unless deliberately varying them.
 - Record database and image versions, compression, replication, consistency, and durability guarantees. Similar options across engines may have different semantics.
-- Separate fresh loads from reused datasets. Earlier updates persist when a dataset is reused.
+- Record whether cold start was enabled. Keep the candidate range, sample size, duration and calibration policy constant and report both chosen thread counts.
 - Repeat each condition, vary the order of experiments, and verify that the controller has enough CPU and network capacity to generate the intended load.
 
 [Back to README](../README.md) · [Adapter development guide](adapters.md)

@@ -627,31 +627,50 @@ def install_docker(address, allow_engine):
             file.write(ident + "\n")
 
 
-def wait_ready(kind, ident):
+def admin_tool(ident, command):
+    if ident:
+        return docker("exec", ident, "nodetool", command, timeout=20)
+    if (HOME / "bin/nodetool").is_file():
+        java = next(Path("/usr/lib/jvm").glob("java-17-openjdk-*/bin/java"))
+        return run(
+            "/usr/sbin/runuser",
+            "-u",
+            "dbmetron-cass",
+            "--",
+            "/usr/bin/env",
+            "JAVA_HOME=" + str(java.parents[1]),
+            "CASSANDRA_CONF=/etc/cassandra",
+            "CASSANDRA_LOG_DIR=/var/log/cassandra",
+            str(HOME / "bin/nodetool"),
+            command,
+            timeout=20,
+        )
+    return run("/usr/bin/nodetool", command, timeout=20)
+
+
+def check_identity(ident, expected):
+    info = admin_tool(ident, "info").decode()
+    match = re.search(r"(?m)^ID\s*:\s*([0-9a-fA-F-]+)", info)
+    require(
+        match and match[1].lower() == expected,
+        "The SSH deployment does not match the CQL host ID.",
+    )
+    if not ident:
+        run("/usr/bin/systemctl", "is-active", "--quiet", "cassandra.service")
+
+
+def wait_ready(kind, ident, healthy=False):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         try:
-            if kind == "docker":
-                result = docker("exec", ident, "nodetool", "statusbinary", timeout=10)
-            elif (HOME / "bin/nodetool").is_file():
-                java = next(Path("/usr/lib/jvm").glob("java-17-openjdk-*/bin/java"))
-                result = run(
-                    "/usr/sbin/runuser",
-                    "-u",
-                    "dbmetron-cass",
-                    "--",
-                    "/usr/bin/env",
-                    "JAVA_HOME=" + str(java.parents[1]),
-                    "CASSANDRA_CONF=/etc/cassandra",
-                    "CASSANDRA_LOG_DIR=/var/log/cassandra",
-                    str(HOME / "bin/nodetool"),
-                    "statusbinary",
-                    timeout=10,
+            if admin_tool(ident, "statusbinary").strip().lower() == b"running":
+                if not healthy:
+                    return True
+                states = re.findall(
+                    r"(?m)^\s*([UD][NLJM])\s+", admin_tool(ident, "status").decode()
                 )
-            else:
-                result = run("/usr/bin/nodetool", "statusbinary", timeout=10)
-            if result.strip().lower() == b"running":
-                return True
+                if states and all(state == "UN" for state in states):
+                    return True
         except (OSError, StopIteration, subprocess.SubprocessError):
             pass
         time.sleep(2)
@@ -687,11 +706,17 @@ def main(params):
             return configuration(ident, name, params)
         if action in ("save", "settings"):
             return settings(ident, name, params)
+        if params.get("expected_host_id"):
+            check_identity(ident, params["expected_host_id"])
+            if action == "cold_check":
+                return dict(target=name, ready=wait_ready(kind, ident, True))
         require(action == "restart", "Unknown node operation.")
         if ident:
             docker("restart", "--time", "120", ident, timeout=180)
         else:
             run("/usr/bin/systemctl", "restart", "cassandra.service", timeout=240)
+    if params.get("expected_host_id"):
+        return dict(target=name, ready=wait_ready(kind, ident, True))
     return dict(target=name, ready=wait_ready(kind, ident))
 
 

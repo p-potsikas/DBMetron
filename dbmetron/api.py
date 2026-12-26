@@ -5,8 +5,8 @@ import threading
 
 from flask import Flask, abort, g, jsonify, request, send_file
 
-from . import __version__, access, calibration, cluster, experiment, recording
-from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS
+from . import __version__, access, calibration, cluster, cold, experiment, recording
+from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS, fresh
 from .connections import IPStore
 from .job import JOB
 from .provision import Provisioner
@@ -16,6 +16,7 @@ from .settings import DATA, INTERVAL, LabError, Store, integer, read_json
 FILES = (
     "series.csv",
     "calibration.csv",
+    "calibration.log",
     "resources.csv",
     "run.json",
     "environment.json",
@@ -276,7 +277,11 @@ def create_app(root=DATA):
     @app.post("/api/plan")
     def plan():
         s = current()
-        return jsonify(experiment.plan(s, s.test(body())))
+        data = body()
+        if s.db.key == "cassandra":
+            t = s.test({**data, "reload": True})
+            return jsonify(**experiment.plan(s, t), reset=fresh.review(s))
+        return jsonify(experiment.plan(s, s.test(data)))
 
     @app.post("/api/calibrate")
     def calibrate():
@@ -294,10 +299,28 @@ def create_app(root=DATA):
         s = current()
         with JOB.lock:
             b = body()
-            t = s.test(b)
+            passwords = {}
+            if s.db.key == "cassandra":
+                t = s.test({**b, "reload": True})
+                if b.get("confirm_calibration") is not True:
+                    raise LabError("Confirm automatic thread calibration.")
+                if b.get("confirm_reset") != fresh.review(s):
+                    raise LabError(
+                        "Review and confirm the exact nodes and keyspaces to reset."
+                    )
+                t["reset"] = b["confirm_reset"]
+                t["cold_start"] = b.get("cold_start") is True
+                if t["cold_start"]:
+                    passwords = cold.credentials(s, b, t["reset"])
+                    t["warmup"] = 0
+                t["calibration"] = calibration.settings(
+                    b.get("calibration", calibration.DEFAULTS), automatic=True
+                )
+            else:
+                t = s.test(b)
             if experiment.plan(s, t)["load"] and b.get("confirm_load") is not True:
                 raise LabError("Confirm the data load before starting the experiment.")
-            JOB.start(s.job_key, "Experiment", experiment.run, s, t)
+            JOB.start(s.job_key, "Experiment", experiment.run, s, t, passwords)
         return jsonify(ok=True)
 
     @app.post("/api/cancel")
@@ -321,6 +344,9 @@ def create_app(root=DATA):
                 latest=JOB.latest.copy() if visible else {},
                 kind=JOB.kind if visible else "",
                 calibration=JOB.calibration if visible else None,
+                progress=JOB.progress if visible else None,
+                output=JOB.output.copy() if visible else [],
+                thread_settings=experiment.saved_threads(s),
                 hosts=JOB.hosts.copy() if visible else {},
                 errors=JOB.errors.copy() if visible else {},
                 trends={key: list(rows) for key, rows in JOB.trends.items()}

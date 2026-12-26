@@ -21,6 +21,33 @@ class Job:
         self.hosts, self.errors, self.trends = {}, {}, {}
         self.kind = ""
         self.calibration = None
+        self.progress = None
+        self.output = []
+
+    def step(self, title, start, end, total=None, unit=""):
+        self.progress = dict(
+            title=title,
+            start=start,
+            end=end,
+            percent=start,
+            current=0,
+            total=total,
+            unit=unit,
+            rate=None,
+        )
+        self.stream("── " + title + " ──")
+
+    def stream(self, line):
+        self.output.append(line.rstrip()[:2048])
+        del self.output[:-70]
+
+    def advance(self, current, rate=None):
+        p = self.progress
+        if not p or not p["total"]:
+            return
+        current = min(p["total"], max(p["current"], current))
+        percent = p["start"] + (p["end"] - p["start"]) * current / p["total"]
+        self.progress = dict(p, current=current, percent=round(percent, 2), rate=rate)
 
     def busy(self):
         return self.status == "running"
@@ -52,10 +79,20 @@ class Job:
             self.hosts, self.errors, self.trends = {}, {}, {}
             self.kind = ""
             self.calibration = None
+            self.progress = None
+            self.output = []
 
             def run():
                 try:
                     fn(*args)
+                    if self.progress:
+                        self.progress = dict(
+                            self.progress,
+                            percent=100,
+                            title="Completed",
+                            total=None,
+                            rate=None,
+                        )
                     self.say("Completed.")
                     self.status = "done"
                 except Cancelled:

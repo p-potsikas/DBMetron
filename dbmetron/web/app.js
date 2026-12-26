@@ -9,6 +9,10 @@ const label = {
   done: "Completed",
   error: "Failed",
   cancelled: "Cancelled",
+  tune_load: "Load calibration",
+  tune_benchmark: "Benchmark calibration",
+  reset: "Resetting benchmark data",
+  cold: "Cold start",
   startup: "Starting YCSB",
   benchmark: "Benchmark sweep",
   inventory: "Reading hardware",
@@ -445,6 +449,15 @@ function prepareForm() {
   for (const key of ["action", "node", "after"]) $(key).parentElement.hidden = mode === "ip";
   if (mode === "ip") $("before").parentElement.firstChild.textContent = "Measurement duration (s)";
   $("testDestination").hidden = mode !== "ip";
+  $("startPolicy").hidden = engine !== "cassandra";
+  $("coldStart").checked = false;
+  $("coldPasswords").replaceChildren();
+  $("coldDetail").hidden = true;
+  if (engine === "cassandra") {
+    $("reload").checked = true;
+    $("reload").parentElement.hidden = true;
+    for (const id of ["threads", "load_threads"]) $(id).parentElement.hidden = true;
+  }
   targets();
 }
 function targets() {
@@ -481,13 +494,17 @@ async function preview() {
     $("est").textContent =
       p.estimate +
       " " +
-      (p.load
-        ? mode === "ip"
-          ? "DBMetron will create a separate " +
-            schema.namespace_label +
-            " named dbmetron_… and keep existing data."
-          : schema.load_warning + " when loading fresh data."
-        : "DBMetron will reuse the existing dataset.") +
+      (p.reset
+        ? "A fresh load follows automatic calibration. " +
+          p.reset.keyspaces.length +
+          " prior benchmark keyspace(s) selected for reset."
+        : p.load
+          ? mode === "ip"
+            ? "DBMetron will create a separate " +
+              schema.namespace_label +
+              " named dbmetron_… and keep existing data."
+            : schema.load_warning + " when loading fresh data."
+          : "DBMetron will reuse the existing dataset.") +
       (Number(data.target)
         ? " Latency is measured from the scheduled start time."
         : " Latency is measured from the actual start time.");
@@ -1284,9 +1301,19 @@ function tuningReport(data) {
     opts.seconds +
     " s per benchmark · " +
     trials.length +
-    " / " +
-    2 * opts.repeats * opts.threads.length +
-    " trials</p>";
+    (data.complete
+      ? " trials completed"
+      : " trials of up to " + 2 * opts.repeats * opts.threads.length) +
+    "</p>";
+  for (const [phase, stop] of Object.entries(data.stops || {})) {
+    html +=
+      '<p class="notice">' +
+      esc(phase === "load" ? "Load" : "Benchmark") +
+      " · " +
+      esc(stop.reason) +
+      (stop.skipped.length ? " Skipped " + esc(stop.skipped.join(", ")) + "." : "") +
+      "</p>";
+  }
   if (data.complete) {
     html +=
       '<div class="tuneCards">' +
@@ -1305,7 +1332,10 @@ function tuningReport(data) {
         })
         .join("") +
       "</div>";
-    if (["load", "benchmark"].some((p) => scores[p][0].threads === opts.threads.at(-1)))
+    if (
+      opts.threads.at(-1) < 4096 &&
+      ["load", "benchmark"].some((p) => scores[p][0].threads === opts.threads.at(-1))
+    )
       html +=
         '<p class="mut">A winner is at the upper end of the range. Test higher counts before drawing a conclusion.</p>';
   }
@@ -1318,37 +1348,44 @@ function renderCalibration() {
   $("liveTune").hidden = !data;
   if (!data) return;
   $("tuneReport").innerHTML = tuningReport(data);
-  $("applyTune").hidden = !data.complete || busy;
+  $("applyTune").hidden = !data.complete || busy || data.automatic;
 }
-async function calibrate() {
-  const t = test(),
-    threads = $("threadRange")
-      .value.trim()
-      .split(/[,\s]+/)
-      .map(Number);
-  if (t.action !== "none") throw Error("Choose a fixed topology before calibrating.");
-  const params = {
+function calibrationOptions() {
+  const threads = $("threadRange")
+    .value.trim()
+    .split(/[,\s]+/)
+    .map(Number);
+  if (
+    threads.length < 2 ||
+    threads.length > 13 ||
+    new Set(threads).size !== threads.length ||
+    threads.some((n) => !Number.isInteger(n) || n < 1 || n > 4096)
+  )
+    throw Error("Enter 2 to 13 distinct integer thread counts from 1 to 4096.");
+  for (const el of $("calibrationPanel").querySelectorAll('input[type="number"]'))
+    if (!el.reportValidity()) throw Error("Review calibration settings.");
+  if (Number($("sampleRecords").value) < Math.max(...threads))
+    throw Error("Choose at least one load record per thread.");
+  return {
     threads,
     records: Number($("sampleRecords").value),
     seconds: Number($("sampleSeconds").value),
-    repeats: Number($("sampleRepeats").value),
+    repeats: 5,
   };
-  if (
-    threads.length < 2 ||
-    threads.length > 12 ||
-    new Set(threads).size !== threads.length ||
-    threads.some((n) => !Number.isInteger(n) || n < 1 || n > 512)
-  )
-    throw Error("Enter 2 to 12 distinct integer thread counts from 1 to 512.");
-  for (const el of $("calibrationPanel").querySelectorAll('input[type="number"]'))
-    if (!el.reportValidity()) return;
+}
+async function calibrate() {
+  const t = test(),
+    params = calibrationOptions(),
+    threads = params.threads;
+  if (t.action !== "none") throw Error("Choose a fixed topology before calibrating.");
   const runs = threads.length * params.repeats;
   if (
     !confirm(
       [
         "Calibrate on " + job.state.active.join(", ") + "?",
         "YCSB " + t.workload + " · " + t.distribution + " · RF " + t.rf + " · " + t.cl,
-        runs +
+        "Up to " +
+          runs +
           " fresh loads and " +
           runs +
           " unlimited-rate benchmarks. Approximately " +
@@ -1373,6 +1410,12 @@ function applyCalibration() {
     throw Error("The workload or nodes changed. Calibrate again for these settings.");
   $("load_threads").value = d.scores.load[0].threads;
   $("threads").value = d.scores.benchmark[0].threads;
+  $("savedTune").textContent =
+    "Calibration result · Load " +
+    $("load_threads").value +
+    " threads · Benchmark " +
+    $("threads").value +
+    " threads. The next experiment will recalibrate.";
   location.hash = "experiment";
   preview();
   message(
@@ -1384,6 +1427,9 @@ function applyCalibration() {
   );
 }
 
+function activeIps() {
+  return job.state.active.map((name) => cfg.nodes.find((n) => n.name === name)?.ip);
+}
 function bindActions() {
   bind("calibrate", calibrate);
   bind("applyTune", applyCalibration);
@@ -1536,31 +1582,84 @@ function bindActions() {
     )
       await start("cluster/wipe", { names });
   });
-  $("experiment").oninput = () => {
+  $("followOutput").onchange = () => {
+    if (job.progress) renderProgress();
+  };
+  $("coldStart").onchange = () => {
+    const active = $("coldStart").checked;
+    $("coldDetail").hidden = !active;
+    $("warmup").disabled = active;
+    if (active) {
+      $("warmup").dataset.previous = $("warmup").value;
+      $("warmup").value = 0;
+    } else $("warmup").value = $("warmup").dataset.previous ?? schema.test.warmup.default;
+    $("coldPasswords").replaceChildren();
+    if (active)
+      for (const ip of activeIps()) {
+        const label = document.createElement("label"),
+          field = passwordField("Optional sudo password");
+        field.dataset.ip = ip;
+        label.append(ip + " · sudo password", field);
+        $("coldPasswords").append(label);
+      }
+  };
+  $("experiment").oninput = (e) => {
+    if (e.target.type === "password") return;
     targets();
     preview();
   };
   bind("run", async () => {
     const data = test(),
       p = await api("plan", data);
-    if (
-      p.load &&
-      !confirm(
-        mode === "ip"
-          ? "Create a new " +
-              schema.namespace_label +
-              " named dbmetron_… on cluster " +
-              cfg.cluster.name +
-              " and load " +
-              data.gb +
-              " GB of data? The " +
-              schema.namespace_label +
-              " will remain after the experiment."
-          : schema.load_warning + " on cluster " + cfg.cluster.name + "? This cannot be undone.",
-      )
-    )
-      return;
-    await start("test", { ...data, confirm_load: p.load });
+    if (!p.reset) {
+      if (p.load && !confirm(schema.load_warning + "?")) return;
+      return start("test", { ...data, confirm_load: p.load });
+    }
+    const params = calibrationOptions(),
+      cold = $("coldStart").checked;
+    if (cold && mode === "ip" && !cfg.cluster.ssh_user)
+      throw Error("Enable SSH monitoring in Infrastructure and reconnect for a cold start.");
+    const reset = p.reset;
+    if (JSON.stringify(reset.nodes) !== JSON.stringify(activeIps()))
+      throw Error("The node list changed. Refresh Infrastructure.");
+    const runs = params.threads.length * 5;
+    const warning = [
+      "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
+      reset.keyspaces.length
+        ? "Permanently remove previous benchmark keyspaces if present · " +
+          reset.keyspaces.join(", ") +
+          (mode === "managed" ? " and clear ycsb snapshots." : ".")
+        : "No previous benchmark keyspaces are registered.",
+      "Up to " +
+        runs +
+        " loads and " +
+        runs +
+        " uncapped benchmark trials. Five samples per count, up to " +
+        Math.max(...params.threads) +
+        " threads. Then load " +
+        data.gb +
+        " GB of fresh data.",
+      cold
+        ? "Cold start · restart Cassandra on every listed node after loading. This can interrupt service. Warmup is disabled."
+        : "Warmup · " + data.warmup + " s",
+      "Use a dedicated test cluster. Data removal cannot be undone.",
+    ];
+    if (!confirm(warning.join("\n\n"))) return;
+    const passwords = {};
+    for (const el of $("coldPasswords").querySelectorAll("input")) {
+      if (cold && el.value) passwords[el.dataset.ip] = el.value;
+      el.value = "";
+    }
+    await start("test", {
+      ...data,
+      confirm_load: true,
+      confirm_calibration: true,
+      calibration: params,
+      confirm_reset: reset,
+      cold_start: cold,
+      confirm_restart: cold ? reset.nodes : [],
+      sudo_passwords: passwords,
+    });
   });
   bind("cancel", () => api("cancel", {}));
   bind("refresh", runs);
@@ -1736,10 +1835,41 @@ function hostCards() {
     })
     .join("");
 }
+function renderProgress() {
+  const p = job.progress;
+  $("liveYcsb").hidden = !p;
+  if (!p) return;
+  $("overallPct").textContent = fmt(p.percent, 1) + "%";
+  $("overallBar").value = p.percent;
+  $("stepTitle").textContent = p.title;
+  $("stepBar").hidden = !p.total;
+  $("stepDetail").textContent = "";
+  if (p.total) {
+    const percent = (100 * p.current) / p.total;
+    $("stepBar").value = percent;
+    $("stepDetail").textContent =
+      fmt(p.current, 0) +
+      " / " +
+      fmt(p.total, 0) +
+      " " +
+      p.unit +
+      " · " +
+      fmt(percent, 1) +
+      "%" +
+      (p.rate != null ? " · " + fmt(p.rate, 1) + " ops/s" : "");
+  }
+  const stream = $("ycsbStream");
+  if ($("followOutput").checked || !stream.textContent || stream.dataset.id !== job.run_id) {
+    stream.dataset.id = job.run_id;
+    stream.textContent = job.output.join("\n");
+    stream.scrollTop = stream.scrollHeight;
+  }
+}
 function monitor() {
+  renderProgress();
   renderCalibration();
   hostCards();
-  const resourcesOnly = !!job.kind || (!job.series.length && !busy);
+  const resourcesOnly = !!job.kind || !job.series.length;
   $("performance").hidden = $("kpis").hidden = resourcesOnly;
   $("recordPanel").hidden = busy;
   const r = job.series.at(-1) || {};
@@ -1883,6 +2013,26 @@ function historyItem(m) {
     if (m.measurement?.host_monitoring === false)
       html += '<p class="mut">YCSB metrics only. SSH monitoring was disabled.</p>';
   }
+  if (m.calibration) {
+    const c = m.calibration;
+    if (c.complete)
+      html +=
+        "<p>Load · " +
+        fmt(t.load_threads, 0) +
+        " threads &nbsp; Benchmark · " +
+        fmt(t.threads, 0) +
+        " threads</p>";
+    html +=
+      "<details><summary>Automatic calibration · " +
+      (t.cold_start ? "Cold start" : "Standard start") +
+      "</summary>" +
+      tuningReport({ ...t, options: c.options, ...c.result, complete: c.complete }) +
+      "<p>Calibration keyspace · " +
+      esc(c.cleanup) +
+      "</p></details>";
+    for (const item of m.cold_restarts || [])
+      html += "<p>" + esc(item.ip) + " · ready in " + fmt(item.seconds, 1) + " s</p>";
+  }
   if (m.kind === "calibration") {
     html += tuningReport({ ...t, options: m.options, ...r, complete: m.complete });
     html += "<p>Temporary keyspace · " + esc(m.cleanup) + "</p>";
@@ -1979,6 +2129,33 @@ async function tick() {
     (st.active.join(", ") || "none") +
     (st.stopped ? " (stopped)" : "");
   $("dataset").textContent = "Dataset · " + (st.dataset ? st.dataset.gb + " GB" : "—");
+  if (
+    change &&
+    $("coldStart").checked &&
+    JSON.stringify([...$("coldPasswords").querySelectorAll("input")].map((e) => e.dataset.ip)) !==
+      JSON.stringify(activeIps())
+  ) {
+    $("coldStart").checked = false;
+    $("coldStart").onchange();
+  }
+  const saved = j.thread_settings;
+  if ($("savedTune").dataset.run !== (saved?.run_id || "none")) {
+    $("savedTune").dataset.run = saved?.run_id || "none";
+    $("savedTune").textContent = saved
+      ? "Last saved · Load " +
+        saved.load_threads +
+        " threads · Benchmark " +
+        saved.threads +
+        " threads · YCSB " +
+        saved.workload +
+        " · " +
+        saved.distribution
+      : "No saved thread settings for these nodes yet.";
+    if (saved) {
+      $("load_threads").value = saved.load_threads;
+      $("threads").value = saved.threads;
+    }
+  }
   if (change) {
     targets();
     if (st.active.length) $("count").value = st.active.length;

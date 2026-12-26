@@ -91,10 +91,10 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/record` | Start a host recording with `duration` in seconds and the current IP profile. Managed mode uses the saved hosts. |
 | `POST /api/cancel` | End a recording early or cancel the current job for the selected database and mode. |
 | `POST /api/cluster/join` | Managed mode only. Supply the saved host's `name`, `ip` and explicit `confirm_join: true` after confirming the change. |
-| `POST /api/plan` | Submit the profile and experiment settings to inspect the estimate and whether a load is required. |
-| `POST /api/test` | Submit the same profile and experiment settings. Include `confirm_load: true` only after reviewing and accepting a load. |
-| `POST /api/calibrate` | Send fixed-topology experiment settings, `confirm_calibration: true` and a `calibration` object such as `{"threads":[2,4,8],"records":100000,"seconds":30,"repeats":3}`. Read trial rows and scores in the job's `calibration` field. |
-| `GET /api/job` | Read progress, current phase, recent samples, and the active run ID. |
+| `POST /api/plan` | Submit the profile and experiment settings. Review the Cassandra response’s `reset.nodes` and `reset.keyspaces` with the operator. |
+| `POST /api/test` | For Cassandra, send the same profile, experiment settings, `confirm_load: true`, `confirm_calibration: true` and the approved plan’s exact `reset` object as `confirm_reset`. Optional `calibration` must specify five repeats. For `cold_start: true`, also send the approved node IP list as `confirm_restart` and optional transient `sudo_passwords` keyed by IP. |
+| `POST /api/calibrate` | Send fixed-topology experiment settings, `confirm_calibration: true` and a `calibration` object such as `{"threads":[2,4,8],"records":100000,"seconds":30,"repeats":5}`. Read trial rows and scores in the job's `calibration` field. |
+| `GET /api/job` | Read `progress`, the bounded YCSB `output` tail, `thread_settings`, phase, samples and run ID. |
 
 A successful reconnection invalidates older profile identifiers. Refresh stale forms before starting a job. IP mode stores its configuration and dataset state in `labdata/engines/<key>/ip/`.
 

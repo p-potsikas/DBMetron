@@ -1139,3 +1139,37 @@ textarea::placeholder {
     bottom: -16px;
   }
 }
+
+#liveYcsb progress {
+  display: block;
+  width: 100%;
+  height: 12px;
+  accent-color: var(--teal);
+  margin: 10px 0 16px;
+}
+#liveYcsb #stepBar {
+  height: 7px;
+  accent-color: var(--blue);
+}
+#overallPct {
+  font-size: 1.35rem;
+  color: var(--teal);
+}
+#ycsbStream {
+  height: 14rem;
+  overflow: auto;
+  white-space: pre;
+  line-height: 1.6;
+  color: #caf6e9;
+  background: #10283f;
+  tab-size: 2;
+}
+#threadRange {
+  margin-bottom: 14px;
+}
+#coldPasswords {
+  margin: 14px 0;
+}
+#stepDetail {
+  color: var(--mut);
+}
