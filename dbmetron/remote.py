@@ -105,7 +105,12 @@ def _sudo_prompt(process, secret, deadline):
 def sh(node, cmd, timeout=60, check=True, *, sudo_password=None):
     JOB.checkpoint()
     if sudo_password:
-        if not cmd.startswith("/usr/bin/sudo -n /usr/bin/apt-get "):
+        if not cmd.startswith(
+            (
+                "/usr/bin/sudo -n /usr/bin/apt-get ",
+                "/usr/bin/sudo -n /usr/bin/python3 -I -B -c ",
+            )
+        ):
             raise LabError("Unexpected sudo command.")
         cmd = cmd.replace("sudo -n ", "sudo -S -p " + PROMPT.decode() + " ", 1)
     channel = access.channel(node, cmd, timeout)
@@ -113,7 +118,9 @@ def sh(node, cmd, timeout=60, check=True, *, sudo_password=None):
         return _execute(channel, timeout, check, sudo_password)
     p = subprocess.Popen(
         ssh_args(node, cmd),
-        stdout=subprocess.DEVNULL if sudo_password else subprocess.PIPE,
+        stdout=subprocess.DEVNULL
+        if sudo_password and "/usr/bin/apt-get " in cmd[:90]
+        else subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.PIPE if sudo_password else subprocess.DEVNULL,
         text=True,

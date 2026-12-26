@@ -18,6 +18,28 @@
         <div class="state" id="status" role="status">Connecting…</div>
       </div>
     </header>
+    <dialog id="nodeDialog" aria-labelledby="nodeTitle">
+      <div class="section-title">
+        <div>
+          <h2 id="nodeTitle"></h2>
+          <span id="nodeAddress"></span>
+        </div>
+        <button id="nodeClose" aria-label="Close dialog">×</button>
+      </div>
+      <div id="nodeContent"></div>
+      <label hidden
+        >sudo password (if required)<input
+          id="nodeSudo"
+          type="password"
+          maxlength="1024"
+          autocomplete="new-password"
+          placeholder="Leave blank for passwordless sudo"
+      /></label>
+      <p id="nodeMessage" role="status"></p>
+      <div class="actions">
+        <button id="nodeCancel">Close</button><button id="nodeSubmit" hidden></button>
+      </div>
+    </dialog>
     <dialog id="picker" aria-labelledby="pickTitle">
       <div class="pickerTop">
         <img src="/assets/mark.svg" alt="" width="34" height="34" />DBMetron

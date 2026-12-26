@@ -5,8 +5,8 @@ import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 
-from . import access, metrics
-from .adapters import cassandra_check
+from . import access, environment, metrics
+from .adapters import cassandra_admin, cassandra_check
 from .remote import sh
 from .settings import LabError
 
@@ -15,6 +15,7 @@ TTL = 600
 # POSIX shell keeps diagnosis available on minimal Ubuntu installations.
 HOST_CHECK = r"""
 export LC_ALL=C
+printf 'hostname=%s\n' "$(hostname)"
 ID=unknown
 PRETTY_NAME=unknown
 if [ -r /etc/os-release ]; then . /etc/os-release; fi
@@ -81,8 +82,18 @@ def inspect(node, engine="cassandra"):
         python=values.get("version") or None,
         iproute2=bool(values.get("iproute2")),
         missing=missing,
+        version=values.get("cassandra_version") or None,
+        hostname=values.get("hostname") or None,
+        container_id=values.get("container_id") or None,
+        docker_cli=values.get("docker_cli") == "yes",
+        docker_root=values.get("docker_root") == "yes",
         distro=values.get("distro"),
     )
+    if engine == "cassandra" and values.get("kernel") == "Linux":
+        if values.get("cassandra_docker") in ("running", "stopped", "managed"):
+            row["kind"] = "docker"
+        elif values.get("cassandra") in ("active", "inactive", "installed"):
+            row["kind"] = "native"
     if values.get("kernel") != "Linux":
         return dict(row, status="Unsupported", detail="Monitoring needs a Linux host.")
     if missing:
@@ -169,6 +180,74 @@ class Provisioner:
 
     def __init__(self):
         self.plan = None
+        self.targets = {}
+
+    def register(self, store, node, row):
+        if not row["ssh"] or store.db.key != "cassandra":
+            return
+        token = secrets.token_urlsafe(32)
+        conn = access.client(node)
+        self.targets[token] = (
+            store.job_key,
+            node.copy(),
+            (
+                row.get("kind"),
+                row.get("container_id"),
+                row.get("database") == "Not detected",
+            ),
+            weakref.ref(conn) if conn is not None else None,
+            time.monotonic() + TTL,
+        )
+        row["node_token"] = token
+
+    def node_action(self, store, action, data):
+        key = data.get("node_token")
+        target = self.targets.get(key) if isinstance(key, str) else None
+        if not target:
+            raise LabError("Check this node again before continuing.")
+        scope, node, deployment, session, expires = target
+        if (
+            scope != store.job_key
+            or node["ip"] != data.get("ip")
+            or expires <= time.monotonic()
+            or (
+                session is not None
+                and (session() is None or session() is not access.client(node))
+            )
+            or (session is None and access.client(node) is not None)
+            or (store.mode == "managed" and node not in store.config()["nodes"])
+        ):
+            raise LabError("The host or SSH session changed. Check this node again.")
+        args = {k: v for k, v in data.items() if k not in ("node_token", "ip")}
+        cassandra_admin.validate(action, args)
+        row = inspect(node)
+        if not row["ssh"]:
+            raise LabError(row["detail"])
+        if action == "info":
+            try:
+                hardware = (
+                    environment.collect(node, store.db.container)
+                    if row["python"]
+                    else None
+                )
+            except Exception:
+                hardware = None
+            return dict(row=row, hardware=hardware)
+        if deployment != (
+            row.get("kind"),
+            row.get("container_id"),
+            row.get("database") == "Not detected",
+        ):
+            raise LabError("Deployment changed. Check this node again.")
+        if action in ("install", "save", "restart"):
+            del self.targets[key]
+            self.plan = None
+        result = cassandra_admin.execute(node, store.mode, row, action, args)
+        if action in ("install", "save", "restart"):
+            row = inspect(node)
+            self.register(store, node, row)
+            result["row"] = row
+        return result
 
     def request(self, store, action, body):
         if action not in ("check", "verify", "install"):
@@ -265,4 +344,7 @@ class Provisioner:
                 packages=pending,
                 rows={r["ip"]: r for r in rows},
             )
+        self.targets.clear()
+        for node, row in zip(nodes, rows, strict=True):
+            self.register(store, node, row)
         return dict(rows=rows, token=token)

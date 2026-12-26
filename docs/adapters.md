@@ -77,6 +77,11 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/ssh/login` | Send a single node's `ip`, `user`, optional `ssh_port` and `password`. For an unknown host, verify the returned `fingerprint` independently before resubmitting it with the same login. Keep the resulting `session` in tab memory and pass it in `X-DBMetron-SSH` on subsequent POSTs. |
 | `POST /api/ssh/logout` | Close the password sessions for that handle. |
 | `POST /api/connect` | Validate `ips`, a shared `port`, optional `ssh_port`, `ssh_key`, `ssh_user` and an optional `ssh_users` map of registered IPs to SSH login overrides. The response contains a new `profile` identifier. |
+| `POST /api/node/info` | Read live inventory for a recently checked IP using its `node_token` and `ip`. All node routes require this pair and the original SSH context. |
+| `POST /api/node/install` | In IP mode, select `kind` as `native` or `docker` and explicitly confirm. Boolean `network` opts into private CQL. Boolean `engine` approves installing Docker on Ubuntu. |
+| `POST /api/node/settings` | Submit the detected `kind` to retrieve supported settings and the revision. Optional `elevated` requests a sudo read. |
+| `POST /api/node/save` | Submit the same `kind`, current `revision`, whitelisted integer `changes` and explicit confirmation. Returns the backup path. |
+| `POST /api/node/restart` | Submit the detected `kind` and explicit confirmation. A successful response includes the readiness check in `ready`. |
 | `POST /api/provision/check` | Inspect SSH access, local database evidence and missing monitoring tools. IP mode takes the connection form under `connection`. Managed mode reads saved hosts. |
 | `POST /api/provision/verify` | Inspect dependencies and collect paired counters from ready hosts. |
 | `POST /api/provision/install` | Supply the unchanged connection, a fresh review token, selected IPs in `selected` and explicit `confirm: true`. An optional `sudo_passwords` object maps selected IPs to one-request passwords. The server controls all package names and operations. |
@@ -96,3 +101,5 @@ Review adapter code before registration. Validate names, paths, and command argu
 ### Database detection over SSH
 
 Register an optional read-only shell check in `provision.CHECKS` under the database key. The module supplies a constant `CHECK` and a `status(values)` formatter. Keep the check independent of Python and sudo, and return only the evidence needed for a status. See [Cassandra detection](../dbmetron/adapters/cassandra_check.py). Missing database software must never enter the monitoring package plan.
+
+Node mutations require `confirm: true`, consume the reviewed node token, and return a refreshed row after a successful operation. Any optional `sudo_password` applies only to the current request. The controller locks mutations during a job. Cassandra operations live in `adapters/cassandra_admin.py` and the fixed remote helper `adapters/node_agent.py`. The latter runs under the host's isolated system Python without installing a persistent agent.

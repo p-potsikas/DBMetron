@@ -577,6 +577,9 @@ function controls() {
     }
   }
   $("engine").disabled = busy || connecting || provisioning;
+  document
+    .querySelectorAll(".nodeButtons button")
+    .forEach((el) => (el.disabled = busy || provisioning || connecting));
   $("nodeSetup").hidden = mode === "ip" && !$("sshEnabled").checked && !sshSession;
   $("disconnectSSH").hidden = !sshSession;
   $("disconnectSSH").disabled = busy || provisioning || connecting;
@@ -687,6 +690,7 @@ function showReview(result) {
       tr.cells[2].className = rows[i].database.startsWith("Running") ? "ok" : "warn";
       cell.className = ["Available", "Verified"].includes(rows[i].status) ? "ok" : "warn";
       tr.cells[7].className = "wraptext";
+      nodeButtons(tr, rows[i]);
     });
   $("review").hidden = !result.token;
   $("packageList").replaceChildren();
@@ -784,6 +788,323 @@ async function provision(action, connection) {
     controls();
   }
 }
+function nodeButtons(tr, row) {
+  if (!row.node_token) return;
+  const group = document.createElement("div");
+  group.className = "nodeButtons";
+  function button(text, action, style = "") {
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.className = style;
+    b.setAttribute("aria-label", text + " · " + row.ip);
+    b.disabled = busy || provisioning;
+    b.onclick = () => openNode(row, action);
+    group.append(b);
+  }
+  if (row.database === "Not detected" && mode === "ip")
+    button("Install Cassandra", "install", "primary");
+  button("Info", "info");
+  if (row.kind) {
+    button("Settings", "settings");
+    button("Restart", "restart", "red");
+  }
+  tr.cells[2].append(group);
+}
+function openNode(row, action) {
+  if (provisioning || busy) return;
+  const dialog = $("nodeDialog"),
+    content = $("nodeContent"),
+    status = $("nodeMessage"),
+    submit = $("nodeSubmit"),
+    close = $("nodeClose"),
+    sudo = $("nodeSudo"),
+    cancel = $("nodeCancel");
+  const kindName = row.kind === "docker" ? "Docker container" : "Ubuntu service";
+  let working = false;
+  const title = {
+    info: "Node information",
+    settings: "Cassandra settings",
+    install: "Install Cassandra",
+    restart: "Restart Cassandra",
+  }[action];
+  $("nodeTitle").textContent = title;
+  $("nodeAddress").textContent = (row.hostname ? row.hostname + " · " : "") + row.ip;
+  content.replaceChildren();
+  status.textContent = "";
+  status.className = "mut";
+  sudo.value = "";
+  sudo.parentElement.hidden = true;
+  submit.hidden = true;
+  submit.className = "primary";
+  submit.onclick = null;
+  close.onclick = cancel.onclick = () => dialog.close();
+  cancel.textContent = "Close";
+  dialog.oncancel = (e) => {
+    if (working) e.preventDefault();
+  };
+  dialog.onclose = () => {
+    sudo.value = "";
+    content.replaceChildren();
+  };
+  function show(text, error = false) {
+    status.className = error ? "warn" : "mut";
+    status.textContent = text;
+  }
+  function lock(state) {
+    working = state;
+    dialog.setAttribute("aria-busy", String(state));
+    provisioning = state;
+    for (const el of dialog.querySelectorAll("button,input,select")) el.disabled = state;
+    controls();
+  }
+  function request(operation, extra = {}) {
+    const body = { ip: row.ip, node_token: row.node_token, ...extra };
+    if (sudo.value && !sudo.parentElement.hidden) body.sudo_password = sudo.value;
+    sudo.value = "";
+    return api("node/" + operation, body);
+  }
+  function primary(text, fn) {
+    submit.hidden = false;
+    submit.textContent = text;
+    submit.onclick = fn;
+    cancel.textContent = "Cancel";
+  }
+  async function change(operation, params, summary) {
+    if (working || !confirm([summary, "Target · " + row.ip, "Continue?"].join("\n\n"))) return;
+    lock(true);
+    show(
+      operation === "save"
+        ? "Backing up and saving the configuration…"
+        : "Waiting for Cassandra. Keep this window open. This may take several minutes.",
+    );
+    try {
+      const result = await request(operation, { ...params, confirm: true });
+      if (review) {
+        review.rows = review.rows.map((item) => (item.ip === row.ip ? result.row : item));
+        review.token = null;
+        showReview(review);
+      }
+      content.replaceChildren();
+      $("nodeTitle").textContent =
+        operation === "save"
+          ? "Settings saved"
+          : operation === "restart"
+            ? "Restart requested"
+            : "Installation completed";
+      if (operation === "save") {
+        show(
+          "Backup on " +
+            result.target +
+            " · " +
+            result.backup +
+            ". Restart Cassandra to apply the new values.",
+        );
+        if (result.row.node_token && result.row.kind)
+          primary("Restart Cassandra", () => {
+            dialog.close();
+            setTimeout(() => openNode(result.row, "restart"), 0);
+          });
+        else submit.hidden = true;
+      } else {
+        submit.hidden = true;
+        show(
+          result.ready
+            ? "Cassandra reports that CQL is running on " +
+                result.target +
+                ". Use Check and connect to verify access from the controller."
+            : "CQL readiness was not confirmed. Inspect the service or container logs and check the node again.",
+          !result.ready,
+        );
+      }
+    } catch (e) {
+      submit.hidden = true;
+      show(e.message + " Run Check nodes before retrying.", true);
+    } finally {
+      sudo.parentElement.hidden = true;
+      cancel.textContent = "Close";
+      lock(false);
+    }
+  }
+  async function load(elevated = false) {
+    lock(true);
+    show(action === "info" ? "Reading hardware and software…" : "Reading cassandra.yaml…");
+    try {
+      if (action === "info") {
+        const { row: r, hardware: h } = await request("info");
+        const data = [
+          ["Host", r.hostname || r.ip],
+          ["IPv4 address", r.ip],
+          ["Apache Cassandra", r.database + (r.version ? " · " + r.version : "")],
+          ["Monitoring", r.status],
+          ["Python", r.python || "Missing"],
+          ["iproute2", r.iproute2 ? "Installed" : "Missing"],
+        ];
+        if (h) data.push(...hardwareRows(h));
+        else data.push(["Operating system", r.os || "Unknown"]);
+        content.innerHTML = table(["Component", "Observed value"], data);
+        show(
+          h
+            ? "Live inventory from the selected host."
+            : "Hardware inventory unavailable. Check Python 3 and SSH access.",
+          !h,
+        );
+      } else {
+        const result = await request("settings", { kind: row.kind, elevated });
+        const fields = Object.entries(result.fields);
+        content.innerHTML =
+          '<p class="mut">' +
+          esc(result.target) +
+          ' · /etc/cassandra/cassandra.yaml</p><div class="grid two" id="settingsGrid"></div><p>Saving creates a backup on this node. Restart separately to apply the changes.</p>';
+        for (const [key, [name, min, max, unit]] of fields) {
+          const el = field(
+            "settingsGrid",
+            "tune_" + key,
+            { label: name + (unit ? " (" + unit + ")" : ""), type: "number", min, max },
+            result.values[key],
+          );
+          el.title = key + " · " + min + " – " + max;
+        }
+        show("");
+        sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
+        primary("Save settings", () => {
+          const changes = {},
+            lines = [];
+          for (const [key, [name, , , unit]] of fields) {
+            const el = $("tune_" + key),
+              value = el.valueAsNumber;
+            if (value === result.values[key]) continue;
+            if (!Number.isInteger(value) || !el.checkValidity()) {
+              show("Check the value for " + name + ".", true);
+              el.focus();
+              return;
+            }
+            changes[key] = value;
+            lines.push(name + " · " + result.values[key] + " → " + value + " " + unit);
+          }
+          if (!lines.length) return show("Change a setting before saving.", true);
+          change(
+            "save",
+            { kind: row.kind, changes, revision: result.revision },
+            "Save these changes and create a backup?\n" + lines.join("\n"),
+          );
+        });
+      }
+    } catch (e) {
+      show(e.message, true);
+      if (action === "settings") {
+        sudo.parentElement.hidden = false;
+        primary("Read with sudo", () => load(true));
+      }
+    } finally {
+      lock(false);
+    }
+  }
+  dialog.showModal();
+  if (action === "info" || action === "settings") {
+    load();
+    return;
+  }
+  if (action === "restart") {
+    content.innerHTML =
+      "<p>" +
+      esc(kindName) +
+      " · " +
+      esc(row.database) +
+      "</p><p>Restarting Cassandra temporarily interrupts requests to this node. Check cluster health and replication before continuing.</p>";
+    sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
+    primary("Restart Cassandra", () =>
+      change(
+        "restart",
+        { kind: row.kind },
+        "Restart Cassandra on this node only? Active requests may fail.",
+      ),
+    );
+    return;
+  }
+  const lab = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(row.ip);
+  content.innerHTML =
+    '<p>Apache Cassandra 5.0.9 · Standalone node · 1 GiB heap</p><label>Installation method<select id="installKind"><option value="native">Ubuntu · systemd service</option><option value="docker">Docker · official Cassandra image</option></select></label><p class="mut" id="installDetails"></p><label class="check" id="engineConsent"><input type="checkbox" id="installEngine">Install and enable docker.io from Ubuntu repositories</label><label class="check" id="labConsent"><input type="checkbox" id="labAccess">Allow CQL on ' +
+    esc(row.ip) +
+    ':9042 for an isolated lab</label><p id="cqlNotice" class="warn"></p><p>This creates an independent node. It will not join an existing cluster or replace detected data.</p>';
+  const kind = $("installKind"),
+    engine = $("installEngine"),
+    labAccess = $("labAccess");
+  $("labConsent").hidden = !lab;
+  if (row.distro !== "ubuntu") kind.value = "docker";
+  function options() {
+    const docker = kind.value === "docker";
+    $("engineConsent").hidden = !docker || row.docker_cli || row.distro !== "ubuntu";
+    $("installDetails").textContent = docker
+      ? "Create dbmetron-cassandra with named data and configuration volumes. The local Docker engine must be accessible."
+      : "Install OpenJDK 17 if missing, verify the Apache archive and enable cassandra.service under a dedicated Linux account.";
+    $("cqlNotice").textContent = labAccess.checked
+      ? "CQL will listen on the private IP without authentication or TLS. Limit access to trusted lab hosts."
+      : "CQL will only be available on the node itself (127.0.0.1).";
+    sudo.parentElement.hidden = docker && row.docker_cli;
+    if (sudo.parentElement.hidden) sudo.value = "";
+  }
+  kind.onchange = labAccess.onchange = options;
+  options();
+  primary("Install Cassandra", () => {
+    if (!row.python) return show("Install Python 3 under SSH monitoring setup first.", true);
+    const addEngine = !$("engineConsent").hidden && engine.checked;
+    if (kind.value === "docker" && !row.docker_cli && !addEngine)
+      return show(
+        "A local Docker engine is required. Install it first or approve docker.io on Ubuntu.",
+        true,
+      );
+    if (kind.value === "native" && row.distro !== "ubuntu")
+      return show("Native installation requires Ubuntu.", true);
+    change(
+      "install",
+      { kind: kind.value, engine: addEngine, network: labAccess.checked },
+      "Install and start Cassandra 5.0.9 using " +
+        kind.selectedOptions[0].textContent +
+        "?" +
+        (addEngine ? " Docker will also be installed and enabled." : "") +
+        "\n" +
+        $("cqlNotice").textContent,
+    );
+  });
+}
+function hardwareRows(h) {
+  const data = [];
+  const { cpu, network, storage } = h;
+  data.push(
+    ["Operating system", (h.os.name || "Linux") + " · " + h.os.kernel],
+    [
+      "Processor",
+      (cpu.model || cpu.architecture) +
+        " · " +
+        fmt(cpu.physical_cores) +
+        " cores · " +
+        fmt(cpu.logical_cpus) +
+        " logical CPUs",
+    ],
+    ["CPU frequency", fmt(cpu.current_mhz) + " MHz · Max " + fmt(cpu.max_mhz) + " MHz"],
+    ["Memory", h.ram_total_bytes ? fmt(h.ram_total_bytes / 2 ** 30, 2) + " GiB" : "—"],
+    [
+      "Storage",
+      storage.devices
+        .map(
+          (d) =>
+            d.device +
+            " · " +
+            d.type +
+            " · " +
+            (d.capacity_bytes ? fmt(d.capacity_bytes / 2 ** 30, 2) + " GiB" : "—"),
+        )
+        .join(" / ") || "Unavailable",
+    ],
+    [
+      "Network",
+      (network.interface || "—") + " · " + fmt(network.link_mbps) + " Mbit/s · MTU " + fmt(network.mtu),
+    ],
+    ["Virtualization", [h.virtualization.type, h.virtualization.technology].filter(Boolean).join(" · ")],
+    ["NTP synchronization", h.ntp_synchronized == null ? "Unknown" : h.ntp_synchronized ? "Yes" : "No"],
+  );
+  return data;
+}
 async function showInventory(id, view) {
   if (view.dataset.loaded) return;
   view.textContent = "Loading hardware…";
@@ -806,50 +1127,7 @@ async function showInventory(id, view) {
         ],
       ];
       if (h) {
-        const { cpu, network, storage } = h;
-        data.push(
-          ["Operating system", (h.os.name || "Linux") + " · " + h.os.kernel],
-          [
-            "Processor",
-            (cpu.model || cpu.architecture) +
-              " · " +
-              fmt(cpu.physical_cores) +
-              " cores · " +
-              fmt(cpu.logical_cpus) +
-              " logical CPUs",
-          ],
-          ["CPU frequency", fmt(cpu.current_mhz) + " MHz · Max " + fmt(cpu.max_mhz) + " MHz"],
-          ["Memory", h.ram_total_bytes ? fmt(h.ram_total_bytes / 2 ** 30, 2) + " GiB" : "—"],
-          [
-            "Storage",
-            storage.devices
-              .map(
-                (d) =>
-                  d.device +
-                  " · " +
-                  d.type +
-                  " · " +
-                  (d.capacity_bytes ? fmt(d.capacity_bytes / 2 ** 30, 2) + " GiB" : "—"),
-              )
-              .join(" / ") || "Unavailable",
-          ],
-          [
-            "Network",
-            (network.interface || "—") +
-              " · " +
-              fmt(network.link_mbps) +
-              " Mbit/s · MTU " +
-              fmt(network.mtu),
-          ],
-          [
-            "Virtualization",
-            [h.virtualization.type, h.virtualization.technology].filter(Boolean).join(" · "),
-          ],
-          [
-            "NTP synchronization",
-            h.ntp_synchronized == null ? "Unknown" : h.ntp_synchronized ? "Yes" : "No",
-          ],
-        );
+        data.push(...hardwareRows(h));
       } else data.push(["Inventory", entry.error || "SSH monitoring was disabled."]);
       view.insertAdjacentHTML("beforeend", table(["Component", "Observed value"], data));
     }

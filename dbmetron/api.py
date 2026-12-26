@@ -170,6 +170,14 @@ def create_app(root=DATA):
             raise LabError("Wait for the current job to finish before checking nodes.")
         return jsonify(setup.request(current(), action, body()))
 
+    @app.post("/api/node/<action>")
+    def node_action(action):
+        if JOB.busy():
+            raise LabError("Wait for the current job to finish before managing a node.")
+        response = jsonify(setup.node_action(current(), action, body()))
+        response.cache_control.no_store = True
+        return response
+
     @app.post("/api/config")
     def save():
         if current().mode == "ip":

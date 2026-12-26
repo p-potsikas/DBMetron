@@ -4,9 +4,9 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.6.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.7.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
-[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Use a dedicated test cluster on a private network. This release expects Cassandra connections without CQL authentication or TLS. The dashboard has no login and listens on the controller's loopback interface. Keep it there and use an SSH tunnel for remote access.
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.6.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.6.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.7.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.7.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.6.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.7.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.6.0_all.deb
+sudo apt install ./dbmetron-installer_0.7.0_all.deb
 dbmetron-installer
 ```
 
@@ -37,7 +37,7 @@ dbmetron-installer
 4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
 5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
 
-Apache Cassandra is the only registered database in v0.6.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.7.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -49,16 +49,16 @@ Apache Cassandra is the only registered database in v0.6.0. The [adapter guide](
    192.168.1.103
    ```
 
-2. For a host check, enter the Linux username and SSH password in **Node 1** and click **Check node**. See [host monitoring](#host-monitoring) for key access and optional package installation. For a CQL-only test, leave SSH monitoring off. Click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
+2. For a host check, enter the Linux username and SSH password in **Node 1** and click **Check node**. See [host monitoring](#host-monitoring) for key access and optional package installation. If the table reports **Not detected**, see [Node administration](#node-administration) to install a new standalone instance. For a CQL-only test, leave SSH monitoring off. Click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
 3. Click **Configure experiment** to set up your [first experiment](#first-experiment). To record resource usage, enable [host monitoring](#host-monitoring) first.
 
-The × button removes an address from the list. Use **Check and connect** to apply any edits. This mode registers existing members for measurement. To grow a managed cluster, see [Join a node without YCSB](#join-a-node-without-ycsb).
+The × button removes an address from the list. Use **Check and connect** to apply any edits. This mode registers existing members for measurement. The separate, optional node administration actions can install, configure and restart a single instance. To grow a managed cluster, see [Join a node without YCSB](#join-a-node-without-ycsb).
 
 The connection check verifies that each IP reaches a distinct member of the same cluster. It saves the profile only after all checks pass. The first benchmark load is a separate step that requires confirmation.
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.6.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.7.0.
 
 ```bash
 bash install.sh
@@ -66,7 +66,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.5.0
+### Upgrade from v0.3.0 through v0.6.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -175,6 +175,42 @@ ssh -N -L 8080:127.0.0.1:8080 lab@192.168.1.100
 ```
 
 Leave the tunnel open and visit [http://127.0.0.1:8080](http://127.0.0.1:8080) on the workstation. Closing the tunnel disconnects the dashboard. The benchmark continues as long as the controller process stays alive.
+
+## Node administration
+
+Select **Apache Cassandra → Infrastructure → Connect by IP**. Enter the node address, Linux username and SSH password or use an SSH key. Click **Check node**. The buttons under **Apache Cassandra** belong to that IP only. You can use them before a CQL profile exists.
+
+| Action | What it does |
+| --- | --- |
+| **Info** | Reads the current hostname, operating system, Cassandra status, monitoring dependencies, CPU, RAM, disks, network interface, virtualization and clock synchronization. Basic information remains visible if hardware collection fails. |
+| **Install Cassandra** | Appears for **Not detected** in IP mode. Installs a new standalone Apache Cassandra 5.0.9 node after you choose a method and confirm the IP. |
+| **Settings** | Loads supported numeric values from the detected node's `/etc/cassandra/cassandra.yaml`. Compare the old and new values before saving. |
+| **Restart** | Restarts only the detected service or container after a separate confirmation. The controller checks `nodetool statusbinary` afterwards. |
+
+### Install a standalone instance
+
+Use a dedicated Linux test host with SSH, Python 3.10 or later at `/usr/bin/python3`, available storage and outbound HTTPS. Prepare the [monitoring dependencies](#check-and-install-monitoring-dependencies) first if Python is missing. Installation uses port 9042 and a 1 GiB JVM heap. Each IP gets an independent database. For multi-node deployment, use the [managed Docker lab](#docker-lab).
+
+1. Choose **Install Cassandra** on the desired row.
+2. Select **Ubuntu · systemd service** or **Docker · official Cassandra image**.
+3. For a controller on another machine, select **Allow CQL** only on an isolated private network. This exposes unauthenticated, unencrypted CQL on the selected private IP at port 9042. Restrict network access to trusted lab hosts. The default binds CQL to loopback, so only clients on that host can connect. DBMetron leaves firewall rules unchanged.
+4. Enter the Linux account's sudo password if needed. Review the method and address, confirm once, and keep the dashboard open. The installer refuses recognized existing installations, data paths, conflicting volumes or a busy port.
+5. Check the returned startup result. Choose **Check and connect** to verify access from the controller with the appropriate CQL port. Each change uses a single-use node token. Run **Check node** again after an error or if the ten-minute review expires.
+
+| Method | Changes on the selected host |
+| --- | --- |
+| Ubuntu with systemd | Verifies the pinned [Apache archive checksum](https://downloads.apache.org/cassandra/5.0.9/apache-cassandra-5.0.9-bin.tar.gz.sha512), installs OpenJDK 17 from APT if missing, creates the `dbmetron-cass` account and enables `cassandra.service`. Software lives under `/opt/dbmetron-cassandra`, configuration under `/etc/cassandra`, data under `/var/lib/cassandra` and logs under `/var/log/cassandra`. |
+| Docker | Uses the local Docker socket and the official `docker.io/library/cassandra:5.0.9` image. Creates `dbmetron-cassandra` with named volumes `dbmetron-cassandra-data` and `dbmetron-cassandra-conf`. If Docker is missing on Ubuntu, separately approve installation of `docker.io` and its CLI and startup of the daemon. DBMetron does not grant Docker group membership. |
+
+If startup fails, inspect `systemctl status cassandra.service` or `docker logs dbmetron-cassandra` on the node. A failed operation can leave packages, files, volumes or a service in place. Review these before retrying. An inaccessible Docker daemon can prevent reliable detection. Check permissions on that host before proceeding.
+
+### Tune or restart one node
+
+The editor recognizes standard active top-level values for concurrent reads and writes, counter and materialized view writes, request timeouts, compaction and streaming rates, and concurrent compactors. Availability depends on the existing YAML and its units. Alternative paths, commented fields and arbitrary YAML are outside the editor. Docker operations require one identifiable local Cassandra container. To edit its settings, the container must be running and its configuration directory must be writable.
+
+**Save settings** checks for changes since the file was read and creates a timestamped `cassandra.yaml.dbmetron-*.bak` next to it before replacing it. The confirmation shows the backup path. For Docker, that path is inside the container. Keep a separate copy before recreating a managed container, which can discard its writable layer.
+
+**Restart** temporarily interrupts requests. Check replication and cluster health first. Wait for CQL and cluster health to recover before operating on another node. If the service fails to start after a change, have the node administrator restore the recorded backup with the original file owner and permissions. Review the service logs before restarting. Node actions are blocked while a DBMetron job is running.
 
 ## Host monitoring
 
