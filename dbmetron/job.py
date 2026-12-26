@@ -26,6 +26,7 @@ class Job:
         self.progress = None
         self.output = []
         self.timer = None
+        self.batch = None
 
     def step(self, title, start, end, total=None, unit=""):
         if self.timer:
@@ -90,6 +91,7 @@ class Job:
             self.progress = None
             self.output = []
             self.timer = None
+            self.batch = None
 
             def run():
                 status = "error"

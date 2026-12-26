@@ -1493,3 +1493,89 @@ textarea::placeholder {
     min-width: 62px;
   }
 }
+#seriesProgress progress {
+  width: 100%;
+  margin-top: 12px;
+  accent-color: var(--teal);
+}
+#ratesField {
+  grid-column: span 2;
+}
+#executionDetail {
+  margin-top: 14px;
+}
+.lineGrid,
+.statStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.statStrip {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+}
+.statStrip > div,
+.lineFigure {
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+}
+.statStrip span {
+  color: var(--mut);
+  font-size: 12px;
+}
+.statStrip strong {
+  display: block;
+  font-size: 19px;
+  margin-top: 3px;
+}
+.lineFigure h3 {
+  margin: 0 0 6px;
+}
+.lineFigure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.lineFigure svg text {
+  font: 12px system-ui;
+  fill: var(--mut);
+}
+.lineFigure circle:hover {
+  r: 5px;
+}
+.traceKey {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 4px 12px;
+}
+.study > details {
+  margin-top: 12px;
+}
+@media (max-width: 900px) {
+  #ratesField {
+    grid-column: 1/-1;
+  }
+}
+
+:root {
+  --trace-lightness: 40%;
+}
+:root[data-theme="dark"] {
+  --trace-lightness: 70%;
+}
+
+@media (min-width: 1000px) {
+  .hostTimeline .lineGrid,
+  #comparisonTrends .lineGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .hostTimeline .lineFigure svg text,
+  #comparisonTrends .lineFigure svg text {
+    font-size: 15px;
+  }
+}

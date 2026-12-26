@@ -567,6 +567,7 @@ function prepareForm() {
     threadControls();
   }
   prepareMix();
+  executionControls();
   targets();
 }
 function targets() {
@@ -599,12 +600,16 @@ function useCounts(pair) {
   preview();
 }
 function test() {
-  return {
+  const fields = {
     profile: cfg.profile,
     thread_mode: $("threadMode").value,
+    ...executionData(),
     ...($("workload").value === "custom" ? customData() : {}),
     ...Object.fromEntries([...Object.keys(schema.test), "node"].map((k) => [k, value($(k))])),
   };
+  if (fields.execution_mode === "sweep") fields.target = fields.sweep_rates[0];
+  if (fields.execution_mode === "operations") fields.before = schema.test.before.default;
+  return fields;
 }
 async function preview() {
   const current = ++planId;
@@ -1925,6 +1930,10 @@ function bindActions() {
     )
       await start("cluster/wipe", { names });
   });
+  $("rawOutput").onchange = () => {
+    $("ycsbStream").textContent = "";
+    renderProgress();
+  };
   $("followOutput").onchange = () => {
     if (job.progress) renderProgress();
   };
@@ -1948,6 +1957,7 @@ function bindActions() {
   };
   $("experiment").oninput = (e) => {
     if (e.target.type === "password") return;
+    executionControls();
     if (e.target.id === "workload" || e.target.id === "distribution" || e.target.closest("#mixFields")) {
       workloadInfo(e.target.id === "workload");
       $("mixNotice").textContent = "Save to reuse these settings in this browser.";
@@ -1983,6 +1993,7 @@ function bindActions() {
     const runs = manual ? 0 : params.threads.length * 5;
     const warning = [
       mixDescription(data) + " · " + data.distribution,
+      executionSummary(p.execution, data, cold),
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
       manual
         ? "Manual mode · " +
@@ -2028,6 +2039,7 @@ function bindActions() {
       confirm_load: true,
       ...(manual ? {} : { confirm_calibration: true, calibration: params }),
       confirm_reset: reset,
+      confirm_series: p.execution,
       cold_start: cold,
       confirm_restart: cold ? reset.nodes : [],
       sudo_passwords: passwords,
@@ -2263,6 +2275,7 @@ setInterval(() => {
 }, 1000);
 
 function renderProgress() {
+  batchProgress();
   const p = job.progress;
   $("liveYcsb").hidden = !p;
   if (!p) return;
@@ -2272,7 +2285,10 @@ function renderProgress() {
   $("stepBar").hidden = !p.total;
   $("stepDetail").textContent = "";
   if (p.total) {
-    const percent = (100 * p.current) / p.total;
+    const percent = Math.max(
+      (100 * p.current) / p.total,
+      p.time_limit ? (100 * p.seconds) / p.time_limit : 0,
+    );
     $("stepBar").value = percent;
     $("stepDetail").textContent =
       fmt(p.current, 0) +
@@ -2280,6 +2296,7 @@ function renderProgress() {
       fmt(p.total, 0) +
       " " +
       p.unit +
+      (p.time_limit ? " or " + p.seconds + " / " + p.time_limit + " seconds" : "") +
       " · " +
       fmt(percent, 1) +
       "%" +
@@ -2288,7 +2305,11 @@ function renderProgress() {
   const stream = $("ycsbStream");
   if ($("followOutput").checked || !stream.textContent || stream.dataset.id !== job.run_id) {
     stream.dataset.id = job.run_id;
-    stream.textContent = job.output.join("\n");
+    stream.textContent = (
+      $("rawOutput").checked
+        ? job.output
+        : job.output.map((line) => line.replace(/; est completion in [^\[\r\n]+/i, "; "))
+    ).join("\n");
     stream.scrollTop = stream.scrollHeight;
   }
 }
@@ -2414,6 +2435,12 @@ function historyItem(m) {
     esc(m.database) +
     "</span><span>" +
     (t.workload ? esc(t.workload) + " · " : "") +
+    (t.execution_mode
+      ? esc(modeNames[t.execution_mode]) +
+        " · " +
+        (t.target ? fmt(t.target, 0) + " ops/s" : "Uncapped") +
+        " · "
+      : "") +
     (m.kind === "calibration"
       ? "Thread calibration"
       : m.kind === "recording"
@@ -2451,9 +2478,9 @@ function historyItem(m) {
     if (m.measurement?.host_monitoring === false)
       html += '<p class="mut">YCSB metrics only. SSH monitoring was disabled.</p>';
   }
-  if (t.thread_mode === "manual")
+  if (["manual", "shared"].includes(t.thread_mode))
     html +=
-      "<p>Manual selection · " +
+      (t.thread_mode === "shared" ? "<p>Series calibration · " : "<p>Manual selection · ") +
       fmt(t.load_threads, 0) +
       " load threads · " +
       fmt(t.threads, 0) +
@@ -2498,6 +2525,8 @@ function historyItem(m) {
         ? ""
         : " · Node traffic · " + fmt(r.network_gb) + " GB · " + fmt(r.network_mb_s) + " MB/s") +
       "</p>";
+  if (!m.kind) html += runResearch(m);
+  if (Object.keys(resources).length) html += '<div class="hostTimeline"></div>';
   if (summary.length)
     html +=
       "<h3>YCSB performance</h3>" +
@@ -2545,8 +2574,16 @@ async function runs() {
       .filter((item) => item.engine === engine)
       .map(historyItem)
       .join("") || '<section class="empty">No results yet.</section>';
-  setupResults(items.filter((item) => item.engine === engine));
+  const currentItems = items.filter((item) => item.engine === engine);
+  setupResults(currentItems);
+  renderStudies(currentItems);
   document.querySelectorAll(".run").forEach((e) => {
+    const target = e.querySelector(".hostTimeline");
+    if (target)
+      e.addEventListener("toggle", () => {
+        if (e.open && !target.childElementCount)
+          renderTrends(target, [currentItems.find((m) => m.id === e.dataset.run)], "", "");
+      });
     e.open = open.includes(e.dataset.run);
     if (e.querySelector('a[href$="/environment.json"]')) {
       const info = document.createElement("details");

@@ -7,6 +7,7 @@
     <link rel="icon" href="/assets/mark.svg" type="image/svg+xml" />
     <script src="/assets/theme.js"></script>
     <link rel="stylesheet" href="/assets/style.css" />
+    <script defer src="/assets/study.js"></script>
     <script defer src="/assets/results.js"></script>
     <script defer src="/assets/app.js"></script>
   </head>
@@ -292,6 +293,62 @@
           </div>
           <p class="mut" id="workloadHint"></p>
         </section>
+        <section id="executionPanel">
+          <h2>Benchmark execution mode</h2>
+          <div class="grid calibrationModes" id="executionChoices">
+            <label
+              ><input type="radio" name="execution" value="time" checked /><span
+                ><strong>Time-based</strong>Fixed duration</span
+              ></label
+            >
+            <label
+              ><input type="radio" name="execution" value="operations" /><span
+                ><strong>Operation-based</strong>Fixed operation count</span
+              ></label
+            >
+            <label
+              ><input type="radio" name="execution" value="hybrid" /><span
+                ><strong>Hybrid</strong>First limit reached</span
+              ></label
+            >
+            <label
+              ><input type="radio" name="execution" value="sweep" /><span
+                ><strong>Throughput sweep</strong>Automatic rate series</span
+              ></label
+            >
+          </div>
+          <div class="grid three">
+            <label
+              >Repetitions per target<input
+                type="number"
+                id="repetitions"
+                min="1"
+                max="30"
+                value="1"
+                required
+            /></label>
+            <label hidden id="opsField"
+              >Operations per run<input
+                type="number"
+                id="operationCount"
+                min="1"
+                max="2000000000"
+                value="10000000"
+                required
+            /></label>
+            <label hidden id="ratesField"
+              >Target rates (ops/s, ascending)<input
+                id="sweepRates"
+                value="5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000"
+                required
+            /></label>
+          </div>
+          <p id="executionDetail" class="notice" role="status"></p>
+          <p class="mut">
+            Use at least two repetitions for a sample standard deviation and 95% confidence interval.
+            Five or more are recommended. Repeated runs and sweeps keep the topology fixed.
+          </p>
+        </section>
         <section id="threadPanel">
           <h2>Experiment threads</h2>
           <div class="grid three" id="threadFields">
@@ -407,7 +464,7 @@
           <h2>Measurement phases</h2>
           <div id="phases" class="grid three"></div>
           <div class="grid two" id="options"></div>
-          <p class="mut">
+          <p class="mut" id="limitInfo">
             Each timed phase ends at the first YCSB report that covers the requested duration.
           </p>
           <p class="notice" id="est"></p>
@@ -424,12 +481,13 @@
           </div>
           <button class="red" id="cancel" disabled>Cancel job</button>
         </div>
+        <section hidden id="seriesProgress"></section>
         <section id="runTime" hidden aria-label="Run timing">
           <div class="clockRow">
-            <div><span>Elapsed time</span><strong id="elapsedTime"></strong></div>
-            <div><span>Estimated remaining</span><strong id="remainingTime"></strong></div>
+            <div><span>Run elapsed time</span><strong id="elapsedTime"></strong></div>
+            <div><span>Estimated run time left</span><strong id="remainingTime"></strong></div>
             <div id="finishBlock">
-              <span>Estimated finish · local time</span><strong id="finishTime"></strong>
+              <span>Estimated run finish · local time</span><strong id="finishTime"></strong>
             </div>
           </div>
           <p class="mut" id="timeNote"></p>
@@ -449,12 +507,14 @@
           <progress id="stepBar" max="100" aria-label="Current stage progress"></progress>
           <div class="section-title">
             <h3>Live YCSB output</h3>
+            <label class="check"><input type="checkbox" id="rawOutput" />Show raw YCSB estimates</label>
             <label class="check"><input type="checkbox" id="followOutput" checked />Follow output</label>
           </div>
           <pre id="ycsbStream" tabindex="0" aria-label="Latest YCSB lines"></pre>
           <p class="mut">
             Overall progress estimates completed stages. Each load uses reported operations and each
-            timed phase uses elapsed YCSB seconds. Ignore YCSB's own time estimates for timed runs.
+            timed phase uses elapsed YCSB seconds. Raw YCSB estimates refer to the operation budget, even
+            in timed phases. The original logs are preserved.
           </p>
         </section>
         <section id="liveTune" hidden>
@@ -511,6 +571,7 @@
           </div>
           <button id="refresh">Refresh</button>
         </div>
+        <div id="studies"></div>
         <section id="comparePanel">
           <div class="section-title">
             <strong id="selectionCount" role="status">No runs selected</strong>
@@ -535,6 +596,7 @@
               >
             </div>
             <div id="comparisonBody"></div>
+            <div id="comparisonTrends"></div>
           </div>
         </section>
         <div id="runs"></div>

@@ -7,7 +7,7 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 
 from xlsxwriter import Workbook
 
-from . import metrics
+from . import metrics, research
 from .settings import LabError, read_json
 from .workloads import ycsb
 from .workloads.mix import OPERATIONS, PRESETS
@@ -81,6 +81,23 @@ def samples(items, name, columns):
                     ]
 
 
+COST_FIELDS = (
+    "operations",
+    "duration_s",
+    "successful_operations",
+    "successful_ops_s",
+    "error_pct",
+    "target_pct",
+    "logical_cpus",
+    "cpu_seconds",
+    "cpu_s_per_million",
+    "ops_per_core",
+    "bytes_per_op",
+    "stop_reason",
+    "error_note",
+)
+
+
 def summaries(items):
     runs, phases, hosts = [], [], []
     latency = [
@@ -123,7 +140,7 @@ def summaries(items):
                 t.get("target"),
                 t.get("cold_start"),
                 t.get("warmup"),
-                t.get("before"),
+                t.get("before") if t.get("execution_mode") != "operations" else None,
                 t.get("action"),
                 t.get("after"),
                 m.get("measurement", {}).get("latency"),
@@ -134,6 +151,11 @@ def summaries(items):
                     f"{n} · {e}" for n, e in result.get("monitor_warnings", {}).items()
                 ),
                 ", ".join(n.get("ip", "") for n in m.get("nodes", [])),
+                t.get("execution_mode", "time"),
+                t.get("operation_count"),
+                t.get("repetitions", 1),
+                (m.get("batch") or {}).get("id"),
+                (m.get("batch") or {}).get("repetition"),
             ]
         )
         for phase, v in result.get("phases", {}).items():
@@ -147,6 +169,7 @@ def summaries(items):
                     v.get("ops_min"),
                     v.get("errors"),
                     *[v.get(k) for k in latency],
+                    *[v.get(k) for k in COST_FIELDS],
                 ]
             )
         for phase, group in result.get("resources", {}).items():
@@ -164,6 +187,8 @@ def summaries(items):
                         *[v.get(k) for k in resources],
                         v.get("rx_bytes"),
                         v.get("tx_bytes"),
+                        v.get("logical_cpus"),
+                        v.get("cpu_seconds"),
                     ]
                 )
     yield (
@@ -198,12 +223,25 @@ def summaries(items):
             "Calibration status",
             "Monitoring warnings",
             "Starting node IPs",
+            "Execution mode",
+            "Operation limit",
+            "Repetitions per target",
+            "Series",
+            "Repetition",
         ],
         runs,
     )
     yield (
         "Performance",
-        ["Phase", "Intervals", "Mean ops/s", "Min ops/s", "Errors", *latency],
+        [
+            "Phase",
+            "Intervals",
+            "Mean ops/s",
+            "Min ops/s",
+            "Errors",
+            *latency,
+            *COST_FIELDS,
+        ],
         phases,
     )
     yield (
@@ -218,6 +256,8 @@ def summaries(items):
             *resources,
             "rx_bytes",
             "tx_bytes",
+            "logical_cpus",
+            "cpu_seconds",
         ],
         hosts,
     )
@@ -386,8 +426,40 @@ def write_sheets(book, items, view):
     ):
         keys = [k for k in columns if k != "run_id"]
         tabs.append((title, keys, samples(items, name, keys)))
+    stats = research.studies([dict(m, id=rid) for _, rid, _, m in items])
+    if stats:
+        rows = (
+            [
+                study["id"],
+                point["target"],
+                host or "Benchmark",
+                key,
+                *(v.get(k) for k in ("n", "mean", "sd", "low", "high")),
+            ]
+            for study in stats
+            for point in study["points"]
+            for host, values in point["metrics"].items()
+            for key, v in values.items()
+        )
+        tabs.append(
+            (
+                "Repetitions",
+                [
+                    "Series",
+                    "Target ops/s",
+                    "Scope",
+                    "Metric",
+                    "N",
+                    "Mean",
+                    "Sample SD",
+                    "95% low",
+                    "95% high",
+                ],
+                rows,
+            )
+        )
     for title, keys, rows in tabs:
-        headers = ["Run", "Run ID", *keys]
+        headers = keys if title == "Repetitions" else ["Run", "Run ID", *keys]
         index = 0
 
         def start(part):

@@ -40,6 +40,8 @@ COLUMNS = (
     *METRICS,
     "rx_bytes",
     "tx_bytes",
+    "logical_cpus",
+    "cpu_seconds",
 )
 
 
@@ -59,6 +61,11 @@ def delta(a, b):
         row["cpu_pct"] = round(
             100 * (total - ticks[3] - ticks[4] - ticks[7]) / total, 3
         )
+        if b.get("logical_cpus") and b.get("ticks_per_s"):
+            row["logical_cpus"] = b["logical_cpus"]
+            row["cpu_seconds"] = round(
+                (total - ticks[3] - ticks[4] - ticks[7]) / b["ticks_per_s"], 6
+            )
         row["steal_pct"] = round(100 * ticks[7] / total, 3)
         row["iowait_pct"] = round(100 * ticks[4] / total, 3)
     for key in ("rx", "tx"):
@@ -96,6 +103,17 @@ def summarize(rows):
             vals = [r[key] for r in group if key in r]
             if vals:
                 stats[key] = sum(vals)
+        if all(
+            r.get("logical_cpus")
+            and r["logical_cpus"] == group[0].get("logical_cpus")
+            and "cpu_seconds" in r
+            for r in group
+        ):
+            stats["logical_cpus"] = group[0]["logical_cpus"]
+            stats["cpu_seconds"] = round(sum(r["cpu_seconds"] for r in group), 6)
+        stats["network_complete"] = all(
+            "rx_bytes" in r and "tx_bytes" in r for r in group
+        )
         result.setdefault(phase, {})[node] = stats
     return result
 

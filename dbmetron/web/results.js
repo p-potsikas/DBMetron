@@ -125,14 +125,12 @@ function fillFilters() {
   if (hosts.has(oldNode)) node.value = oldNode;
   drawComparison();
 }
+function chartColor(i) {
+  if (i < chartPalette.length) return chartPalette[i];
+  return "hsl(" + ((i * 137.508) % 360).toFixed(2) + "deg 68% var(--trace-lightness))";
+}
 function runBadge(i) {
-  return (
-    '<b class="runBadge" style="--run-color:' +
-    chartPalette[i % chartPalette.length] +
-    '">R' +
-    (i + 1) +
-    "</b>"
-  );
+  return '<b class="runBadge" style="--run-color:' + chartColor(i) + '">R' + (i + 1) + "</b>";
 }
 function bars(title, values, ceiling = 0) {
   const max = Math.max(ceiling, ...values.filter(Number.isFinite), 0);
@@ -143,7 +141,7 @@ function bars(title, values, ceiling = 0) {
     values
       .map((v, i) => {
         const has = Number.isFinite(v);
-        const color = chartPalette[i % chartPalette.length];
+        const color = chartColor(i);
         const width = has && max > 0 ? Math.min(100, (v / max) * 100) : 0;
         return (
           '<div class="barLine">' +
@@ -217,6 +215,15 @@ function drawComparison() {
     if (perf.some((p) => p?.errors))
       html += '<p class="warn">At least one run reported errors. Review its phase summary.</p>';
   }
+  if (perf.some((p) => p?.operations != null)) {
+    html += '<h3 class="groupTitle">Execution and efficiency</h3><div class="barGrid">';
+    for (const [key, title] of Object.entries({ ...costNames, elapsed_s: "Total execution time (s)" })) {
+      const values = selectedRuns.map((m, i) => (key === "elapsed_s" ? m.elapsed_s : perf[i]?.[key]));
+      if (values.some(Number.isFinite)) html += bars(title, values);
+    }
+    html += "</div>";
+  }
+  renderTrends($("comparisonTrends"), selectedRuns, phase, $("compareNode").value);
   const maps = selectedRuns.map(nodeMap);
   const hosts = $("compareNode").value
     ? [$("compareNode").value]

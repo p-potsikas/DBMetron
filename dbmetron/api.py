@@ -15,6 +15,7 @@ from . import (
     experiment,
     export,
     recording,
+    research,
 )
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS, fresh
 from .connections import IPStore
@@ -32,6 +33,7 @@ FILES = (
     "environment.json",
     "ycsb.log",
     "load.log",
+    "warmup.log",
 )
 
 
@@ -295,7 +297,11 @@ def create_app(root=DATA):
         data = body()
         if s.db.key == "cassandra":
             t = s.test({**data, "reload": True})
-            return jsonify(**experiment.plan(s, t), reset=fresh.review(s))
+            return jsonify(
+                **experiment.plan(s, t),
+                reset=fresh.review(s),
+                execution=research.configure(t, data),
+            )
         return jsonify(experiment.plan(s, s.test(data)))
 
     @app.post("/api/calibrate")
@@ -322,6 +328,11 @@ def create_app(root=DATA):
             passwords = {}
             if s.db.key == "cassandra":
                 t = s.test({**b, "reload": True})
+                execution = research.configure(t, b)
+                if execution["runs"] > 1 and b.get("confirm_series") != execution:
+                    raise LabError(
+                        "Confirm the exact rate list and number of fresh loads for this series."
+                    )
                 t["thread_mode"] = b.get("thread_mode", "automatic")
                 if t["thread_mode"] == "automatic":
                     if b.get("confirm_calibration") is not True:
@@ -368,6 +379,14 @@ def create_app(root=DATA):
                 title=JOB.title if visible or JOB.busy() else "",
                 status=JOB.status if visible or JOB.busy() else "idle",
                 phase=JOB.phase if visible else "",
+                batch={
+                    **JOB.batch,
+                    "elapsed_s": JOB.batch.get(
+                        "elapsed_s", round(time.monotonic() - JOB.batch["started"], 2)
+                    ),
+                }
+                if visible and JOB.batch
+                else None,
                 engine=JOB.engine,
                 log=JOB.log[-400:] if visible else [],
                 series=JOB.series[-720:] if visible else [],
@@ -409,7 +428,20 @@ def create_app(root=DATA):
             )
             meta["files"] = [k for k in FILES if (path.parent / k).is_file()]
             items.append(meta)
+        for study in research.studies(items):
+            next(m for m in items if m["id"] == study["ids"][0])["study"] = study
         return jsonify(items)
+
+    @app.get("/api/runs/<rid>/trends")
+    def trends(rid):
+        path = runs / rid / "resources.csv"
+        if (
+            not re.fullmatch(r"[\w-]+", rid)
+            or path.parent.is_symlink()
+            or path.is_symlink()
+        ):
+            abort(404)
+        return jsonify(research.trends(path, request.args.get("phase", "")))
 
     @app.post("/api/runs/export")
     def excel():

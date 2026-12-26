@@ -27,12 +27,14 @@ COLUMNS = [
     "boundary",
     "ops",
     "errors",
+    "operations",
+    "interval_s",
 ] + [f"{kind}_{q}_ms" for kind in OPERATIONS for q in QUANTILES.values()]
 
 
-def parse_status(line, intended):
+def parse_status(line, intended, *, allow_zero=False):
     match = STATUS.match(line)
-    if not match or not int(match[1]):
+    if not match or (not allow_zero and not int(match[1])):
         return None
     row = dict(sec=int(match[1]), ops=float(match[3].replace(",", "")), errors=0)
     for name, count, values in HIST.findall(line):
@@ -67,6 +69,9 @@ def summarize(rows):
             ops_min=min(r["ops"] for r in group),
             errors=sum(r["errors"] for r in group),
         )
+        if all("operations" in r and "interval_s" in r for r in group):
+            summary["operations"] = sum(r["operations"] for r in group)
+            summary["duration_s"] = round(sum(r["interval_s"] for r in group), 6)
         for kind in OPERATIONS:
             v = [r[f"{kind}_p99_ms"] for r in group if f"{kind}_p99_ms" in r]
             if v:
@@ -145,6 +150,14 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
     if t["target"] and not load:
         args.extend(["-target", str(t["target"])])
     properties = props(db, nodes, t, load)
+    if (
+        not load
+        and not calibration
+        and t.get("execution_mode") in ("operations", "hybrid")
+    ):
+        properties["operationcount"] = t["operation_count"]
+        if t["execution_mode"] == "hybrid":
+            properties["maxexecutiontime"] = t["before"]
     if calibration:
         properties.update(
             recordcount=calibration["records"], table=calibration["table"]
@@ -232,8 +245,15 @@ def report(line):
     match = STATUS.match(line)
     if match and JOB.progress:
         unit = JOB.progress["unit"]
-        if unit == "records":
+        if unit in ("records", "operations"):
             JOB.advance(int(match[2]), float(match[3].replace(",", "")))
+            p = JOB.progress
+            if p.get("time_limit"):
+                seconds = min(p["time_limit"], int(match[1]))
+                timed = p["start"] + (p["end"] - p["start"]) * seconds / p["time_limit"]
+                JOB.progress = dict(
+                    p, seconds=seconds, percent=max(p["percent"], round(timed, 2))
+                )
         elif unit == "seconds":
             JOB.advance(int(match[1]), float(match[3].replace(",", "")))
 
@@ -285,6 +305,7 @@ class Traffic:
         self.tail = []
         self.first_window = t.get("cold_start", False)
         self.phase_start = 0
+        self.operations = 0
         self.failure = None
         self.process = spawn(db, nodes, t)
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -306,6 +327,12 @@ class Traffic:
                         if phase == "finish":
                             continue
                         prev = JOB.series[-1] if JOB.series else {}
+                        count = int(STATUS.match(line)[2])
+                        row.update(
+                            operations=count - self.operations,
+                            interval_s=row["sec"] - prev.get("sec", 0),
+                        )
+                        self.operations = count
                         row.update(
                             elapsed_s=round(time.monotonic() - self.origin, 4),
                             phase=phase,
@@ -354,3 +381,75 @@ class Traffic:
         kill(self.process)
         self.reader.join()
         self.process.stdout.close()
+
+
+def counted(db, nodes, t, path, origin):
+    """Let YCSB divide the exact operation budget across workers and drain its final report."""
+    limit = t["operation_count"]
+    hybrid = t["execution_mode"] == "hybrid"
+    JOB.step(
+        "Hybrid measurement" if hybrid else "Operation-based measurement",
+        80 if t["warmup"] else 75,
+        99,
+        limit,
+        "operations",
+    )
+    if hybrid:
+        JOB.progress.update(time_limit=t["before"], seconds=0)
+    stats = {}
+    count = 0
+    last = 0
+    started = time.monotonic()
+    with path.open("w", encoding="utf-8") as log:
+        proc = spawn(db, nodes, t)
+        with lines(proc, timeout=t["before"] + 120 if hybrid else None) as stream:
+            for line in stream:
+                log.write(line)
+                log.flush()
+                if line.startswith("[") and "], " in line:
+                    name, _, rest = line[1:].partition("], ")
+                    key, _, val = rest.partition(", ")
+                    stats.setdefault(name, {})[key] = val.strip()
+                row = parse_status(line, t["target"] > 0, allow_zero=True)
+                if row is None:
+                    continue
+                current = int(STATUS.match(line)[2])
+                if current <= count:
+                    continue
+                row.update(
+                    phase="before",
+                    boundary=0,
+                    elapsed_s=round(time.monotonic() - origin, 4),
+                    operations=current - count,
+                    interval_s=row["sec"] - last,
+                )
+                JOB.series.append(row)
+                count, last = current, row["sec"]
+        if proc.wait() != 0:
+            raise LabError("YCSB exited unsuccessfully. Check ycsb.log.")
+    JOB.checkpoint()
+    try:
+        overall = stats["OVERALL"]
+        seconds = float(overall["RunTime(ms)"]) / 1000
+        rate = float(overall["Throughput(ops/sec)"])
+        reported = round(rate * seconds)
+    except (KeyError, ValueError, OverflowError):
+        raise LabError("YCSB did not return a valid final operation count.") from None
+    if reported != count or not 0 < count <= limit or seconds <= 0:
+        raise LabError(
+            "YCSB operation totals disagree. Check ycsb.log before comparing this run."
+        )
+    reason = "operations" if count == limit else "time"
+    if reason == "time" and (
+        not hybrid or time.monotonic() - started < t["before"] - 0.1
+    ):
+        raise LabError("YCSB ended before the requested operation or time limit.")
+    # Reconcile the final partial window with the millisecond-resolution total.
+    final = JOB.series[-1]
+    final["interval_s"] = round(seconds - (last - final["interval_s"]), 6)
+    return dict(
+        duration_s=seconds,
+        operations=count,
+        ops_mean=round(rate, 6),
+        stop_reason=reason,
+    )

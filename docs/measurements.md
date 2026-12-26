@@ -52,7 +52,7 @@ A positive throughput target uses intended latency, measured from the scheduled 
 
 Each reporting window nominally covers five seconds. The summary includes boundary windows. For a sensitivity check, recompute summaries excluding rows with `boundary=1`. A short transition can finish between two reports, leaving no YCSB sample assigned to that phase.
 
-In `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum of the interval rates. Inspect the raw log for exceptions as well as the reported error count.
+In timed phases of `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum of the interval rates. Inspect the raw log for exceptions as well as the reported error count.
 
 **Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates, inserts, scans and read-modify-write transactions. YCSB reports the read and update steps of a read-modify-write transaction alongside its combined latency. Count the transaction once when checking throughput. A scan is one operation regardless of the number of records it returns. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
 
@@ -100,6 +100,31 @@ The collector reads cumulative Linux counters approximately every five seconds a
 Host counters include other processes. Interface traffic includes YCSB, SSH, and unrelated transfers. During a managed transition, `network_gb` and `network_mb_s` describe the joining node's RX or the leaving node's TX in decimal GB and MB/s. These values include traffic beyond Cassandra streaming.
 
 For each phase and node, `result.resources` contains time-weighted means, peaks, valid sample counts, and byte totals. A joining host is monitored before it joins. A departing host is monitored until the end of sampling. Check actual membership before aggregating hosts. When comparing hosts with different CPU counts, account for the number of logical processors represented by each host percentage.
+
+## Execution limits and normalized costs
+
+Time-based and throughput sweep runs follow the phase protocol above. `operations` is the change in the YCSB cumulative transaction count in each window and `interval_s` is the change in reported seconds. Target rates are aggregate rates for all client threads. The operation ceiling for a timed YCSB process is two billion. An early process exit fails the measurement.
+
+Operation-based and Hybrid runs launch a separate measured JVM with an explicit operation count. Hybrid adds YCSB's `maxexecutiontime`. A separate optional warmup JVM exercises the database first, so client caches are initialized again at measurement start. For workloads with inserts the warmup can affect the initial key population. Keep warmup consistent. Disable it for an exact fresh-dataset comparison. An automatic thread count above the operation budget is reduced to one worker per requested operation. Manual counts above that budget are rejected.
+
+The controller reconciles the last cumulative count with the product of final YCSB throughput and runtime, rounded to the nearest transaction. The baseline uses the final throughput and reported runtime, including any shutdown overhead in that runtime. The last interval is adjusted to match that runtime. A Hybrid run reaching both limits is classified as `operations` when the full count was completed. Inspect `duration_s`, `operations`, `stop_reason` and the controller's total `elapsed_s` separately.
+
+| Metric | Definition |
+| --- | --- |
+| `target_pct` | 100 × achieved throughput / requested ops/s for positive targets |
+| `successful_ops_s` | (Reported transactions − failed calls) / measurement seconds |
+| `error_pct` | 100 × failed calls / reported transactions |
+| `cpu_s_per_million` | Total host busy CPU seconds × 1,000,000 / successful transactions |
+| `ops_per_core` | Achieved ops/s / total logical CPUs on participating hosts |
+| `bytes_per_op` | Sum of RX and TX bytes across participating interfaces / successful transactions |
+
+For read-modify-write workloads with errors the number of failed transactions is ambiguous. Success-dependent fields and error percentage are omitted. Busy CPU seconds divide busy ticks by the host clock tick rate. Host totals include unrelated activity. A transfer between two monitored hosts can contribute at both endpoints. These costs exclude topology transitions and require every participating host, no host warning and phase duration agreement within the larger of one second and 10%. Missing CPU counters or network counter resets suppress the corresponding metric. The charts display up to 1,200 points per host and phase selection. Use the complete CSV for analysis.
+
+## Repeated measurements
+
+A series keeps concurrency fixed, reloads the benchmark dataset and performs the selected start procedure for every repetition. Runs are ordered by ascending target. Use independent series and check for thermal, cache, storage and background activity trends before interpreting confidence intervals. Successive runs on a shared cluster may be correlated.
+
+Each completed baseline contributes one observation per available metric. Node statistics group by IP and skip hosts with monitoring warnings. Each per-operation latency observation is a run's median interval p99. For each target and metric, the sample standard deviation uses the N − 1 denominator. The two-sided 95% interval for the mean is the sample mean ± the Student t critical value at 0.975 with N − 1 degrees of freedom times SD / √N. SD and interval bounds are blank at N = 1. Treat the bounds as estimates under the independent-run assumption. Check error counts even in completed runs.
 
 ## Thread calibration
 

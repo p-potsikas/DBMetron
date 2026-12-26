@@ -1,6 +1,7 @@
 """Small Linux probe sent over stdin-controlled SSH. No installation or writes."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -57,6 +58,8 @@ def counters(nic, group):
     result = dict(
         at=time.monotonic(),
         cpu=cpu,
+        logical_cpus=os.cpu_count(),
+        ticks_per_s=os.sysconf("SC_CLK_TCK"),
         used=mem["MemTotal"] - mem["MemAvailable"],
         total=mem["MemTotal"],
         nic=nic,

@@ -105,16 +105,41 @@ class RunTimer:
             )
         after = t["after"] if t["action"] != "none" else 0
         note = "Excludes setup, restarts, topology changes and final checks."
-        if phase in ("warmup", "before", "after"):
+        if t.get("execution_mode") in ("operations", "hybrid"):
+            hybrid = t["execution_mode"] == "hybrid"
+            running = phase == "before" and progress.get("unit") == "operations"
+            rate = progress.get("rate") if running else t.get("target")
+            if running and now - self.reported_at > 2 * INTERVAL:
+                rate = None
+            left = t["operation_count"] - (progress["current"] if running else 0)
+            prediction = left / rate if rate else None
+            if hybrid:
+                cap = max(0, t["before"] - (step if running else 0))
+                prediction = min(cap, prediction) if prediction is not None else cap
+            if prediction is None:
+                return None, "Waiting for a measured operation rate."
+            if running:
+                return (
+                    prediction,
+                    "Based on the latest operation rate and active limits. Shutdown can take longer.",
+                )
+            if phase == "warmup":
+                return max(0, t["warmup"] - step) + prediction, note
+            timed = t["warmup"] + prediction
+        elif phase in ("warmup", "before", "after"):
             duration = t[phase]
             if progress.get("unit") == "seconds":
                 duration -= max(step, progress.get("current", 0))
             if phase == "warmup":
                 duration += t["before"]
             return duration + (0 if phase == "after" else after), note
-        timed = (
-            t["warmup"] + t["before"] + after + (0 if t.get("cold_start") else INTERVAL)
-        )
+        else:
+            timed = (
+                t["warmup"]
+                + t["before"]
+                + after
+                + (0 if t.get("cold_start") else INTERVAL)
+            )
         if phase == "startup":
             return timed - min(step, INTERVAL), note
         records = t["gb"] * 1_000_000

@@ -4,9 +4,9 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.13.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.14.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
-[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Use a dedicated test cluster on a private network. This release expects Cassandra connections without CQL authentication or TLS. The dashboard has no login and listens on the controller's loopback interface. Keep it there and use an SSH tunnel for remote access.
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.13.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.13.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.14.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.14.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.13.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.14.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.13.0_all.deb
+sudo apt install ./dbmetron-installer_0.14.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.13.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.14.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.13.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.14.0.
 
 ```bash
 bash install.sh
@@ -68,7 +68,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.12.0
+### Upgrade from v0.3.0 through v0.13.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -312,6 +312,23 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 3. In [03 · Monitor](http://127.0.0.1:8080/#monitor), follow the phase log, throughput, per-operation p99, errors, and available host samples.
 4. In [04 · Results](http://127.0.0.1:8080/#results), expand the run. Check the error count and monitoring warnings before downloading the files.
 
+### Execution modes and throughput sweeps
+
+Open **Experiment → Benchmark execution mode**. Start with **Time-based** for a steady-state comparison. Choose a fixed number of operations to measure the cost of completing the same amount of work.
+
+| Mode | Stop condition | Typical use |
+| --- | --- | --- |
+| **Time-based** (default) | First YCSB status interval covering the duration | Compare throughput and per-node resource use over equally long windows |
+| **Operation-based** | Requested transaction count, up to 2 billion | Compare elapsed time and resource cost for the same work |
+| **Hybrid** | Operation count or YCSB time limit, whichever comes first | Bound a long count-based test and report which limit ended it |
+| **Throughput sweep** | Timed measurement at every requested rate | Plot achieved throughput, latency and resource consumption against the offered load |
+
+For a first automatic sweep, select **Throughput sweep**, enter `5000, 10000, 15000` and set **Duration per target** to 60 seconds. With two repetitions the controller runs six fresh loads and six measurements after a single confirmation. The default list runs from 5,000 to 40,000 ops/s in increments of 5,000. Enter 2–64 distinct, increasing integer targets. Thread saturation stops calibration only. The sweep visits every target unless the job fails or is cancelled.
+
+**Repetitions per target** defaults to one and accepts 1–30. For research, start with five or more repetitions and check the variation. The controller repeats each target before advancing. Automatic mode calibrates once and reuses the chosen load and benchmark thread counts. Manual mode preserves both counts. Each trial resets the approved benchmark data, loads a new dataset and performs the selected start procedure. Cold start restarts Cassandra for **each** trial. Allow time and disk space for repeated loading and snapshots. An aborted series keeps the runs already saved.
+
+Operation-based, Hybrid, sweeps and repeated runs require a fixed topology. For a managed topology change, use one Time-based run. In Operation-based and Hybrid, optional warmup runs in a separate YCSB process. Warmup traffic does not consume the operation budget. Startup, in-flight operations and shutdown can increase elapsed time beyond a requested limit. See [Measurement protocol](docs/measurements.md) before comparing different modes.
+
 ### Workloads and fresh datasets
 
 Open **Experiment → YCSB workload** to choose a YCSB CoreWorkload preset or a custom mix.
@@ -386,7 +403,9 @@ The first YCSB status interval counts toward the baseline. Warmup is zero. This 
 
 ### Live YCSB progress
 
-**Monitor** shows **Elapsed time**, **Estimated remaining** (hours, minutes and seconds) and **Estimated finish** in the browser's local time. Reopening the dashboard during a run resumes the same clock. Completed experiments show their total elapsed time in **Results** and store it as `elapsed_s` in `run.json`.
+**Monitor** shows **Run elapsed time**, **Estimated run time left** (hours, minutes and seconds) and **Estimated run finish** in the browser's local time. Reopening the dashboard during a run resumes the same clock. Completed experiments show their total elapsed time in **Results** and store it as `elapsed_s` in `run.json`.
+
+During a series the monitor also shows the current run, target, repetition, overall progress and series elapsed time. The estimated finish applies to the current run. Count-based estimates follow the measured operation rate. Hybrid uses the shorter estimate. **Show raw YCSB estimates** reveals the client's projection for its full operation budget. That projection can be many hours even when the timed phase will finish in minutes. The original logs are always preserved.
 
 DBMetron estimates the remaining calibration trials, records to load, warmup and timed measurements. It revises the estimate as YCSB reports progress and drops skipped trials after saturation. The calibration timeout caps only the sweep estimate. Setup, restarts, topology changes and final checks count toward elapsed time but have no predicted duration. **Estimating…** means a usable rate is unavailable or the controller is waiting for Cassandra.
 
@@ -402,6 +421,10 @@ A CQL-only run records the database identities with `ssh_disabled` and makes no 
 
 ## Results
 
+Expand a run to see CPU utilization, RAM utilization and RAM used in MiB over time for each IP. Enable SSH monitoring before collection. Existing archives with timestamped `resources.csv` samples work too. Each phase summary can include operation counts, successful ops/s, error rate and cost per successful operation.
+
+A series report groups completed baselines by target. **Throughput sweep** plots requested and achieved throughput, per-operation median interval p99, CPU, RAM and network RX/TX by target. Expand **Repetition statistics** to inspect sample counts, means, sample standard deviations and two-sided 95% confidence intervals. Use **Select series** to prepare a comparison or workbook.
+
 ### Compare experiments
 
 1. Tick two or more runs with phase data in **Results** and click **Compare**. The labels R1, R2 and so on follow the visible history order.
@@ -409,13 +432,13 @@ A CQL-only run records the database identities with `ssh_disabled` and makes no 
 3. Compare mean throughput and each operation's median or worst interval p99. YCSB measures the entire workload at the controller. Filtering by host affects the CPU, RAM and network charts only.
 4. Switch between time-weighted means and peaks. RAM is shown in percent and MiB. Network RX and TX are in Mbit/s. A dash indicates missing data, including nodes absent from that phase. Host measurements require SSH monitoring during the run.
 
-Review the latency mode, workload mix, target, topology and monitoring warnings before interpreting the differences. No new experiment is required to compare existing results.
+The CPU and RAM timelines align runs at the beginning of the selected phase. Select an IP to focus on one host. Review the latency mode, workload mix, target, topology and monitoring warnings before interpreting the differences. No new experiment is required to compare existing results.
 
 ### Export to Excel
 
 Select one or more finished runs and click **Export Excel**. The controller builds `DBMetron-results.xlsx` locally. The installer adds XlsxWriter on the controller. No additional software is required on the database nodes.
 
-When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
+When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. For series, **Repetitions** summarizes the selected completed runs only. **Performance** includes measured duration, stop reason and normalized costs. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
 
 ### Saved files
 
@@ -430,6 +453,7 @@ The controller saves each run under `labdata/runs/<run_id>/` by default. The das
 | `ycsb.log` | Raw YCSB output from the measurement process |
 | `load.log` | Raw output from a fresh dataset load |
 | `calibration.csv` | Per-trial throughput, latency, thread count and outcome |
+| `warmup.log` | Separate warmup output for Operation-based and Hybrid runs when enabled |
 | `calibration.log` | YCSB output from automatic calibration. Standalone calibration uses `ycsb.log`. |
 
 A cancelled or failed run may contain partial files. Before sharing results, review the exports for IP addresses, usernames, and local paths.
