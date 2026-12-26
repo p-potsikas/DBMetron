@@ -17,6 +17,8 @@ class Job:
         self.thread = None
         self.title, self.status, self.phase, self.engine = "", "idle", "", ""
         self.log, self.series, self.latest, self.run_id = [], [], {}, None
+        self.hosts, self.errors, self.trends = {}, {}, {}
+        self.kind = ""
 
     def busy(self):
         return self.status == "running"
@@ -44,6 +46,9 @@ class Job:
                 engine,
             )
             self.log, self.series, self.latest, self.run_id = [], [], {}, None
+
+            self.hosts, self.errors, self.trends = {}, {}, {}
+            self.kind = ""
 
             def run():
                 try:

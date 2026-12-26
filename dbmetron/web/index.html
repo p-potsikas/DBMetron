@@ -14,10 +14,27 @@
         <div class="brand">
           <img src="/assets/mark.svg" width="38" height="38" alt="" />DBMetron<small id="ver"></small>
         </div>
-        <select id="engine" aria-label="Database engine"></select>
+        <button type="button" id="engine" aria-haspopup="dialog" disabled>Choose database</button>
         <div class="state" id="status" role="status">Connecting…</div>
       </div>
     </header>
+    <dialog id="picker" aria-labelledby="pickTitle">
+      <div class="pickerTop">
+        <img src="/assets/mark.svg" alt="" width="34" height="34" />DBMetron
+        <span id="pickerVersion"></span>
+      </div>
+      <div class="pickerBody">
+        <h1 id="pickTitle">Choose a database</h1>
+        <p>
+          Choose the database you want to measure. Its connection settings and experiment options will
+          load next.
+        </p>
+        <div id="databases"></div>
+        <div class="pickerFoot">
+          <span>Available database adapters</span><button id="dismiss" hidden>Cancel</button>
+        </div>
+      </div>
+    </dialog>
     <nav aria-label="Main navigation">
       <div class="wrap nav">
         <a href="#setup"><span>01</span> Infrastructure</a>
@@ -34,7 +51,7 @@
       <article id="setup">
         <div class="heading">
           <div>
-            <h1>Infrastructure</h1>
+            <h1 id="infraTitle">Infrastructure</h1>
             <p id="subtitle">Enter the connection details for your database cluster.</p>
           </div>
           <div class="modes" aria-label="Connection mode">
@@ -44,22 +61,25 @@
         </div>
         <section id="ipPanel">
           <div class="section-title">
-            <h2>Node addresses</h2>
+            <h2>Nodes <small id="ipCount"></small></h2>
             <span id="ipStatus" role="status"></span>
+            <button id="addIp" class="primary">＋ Add node</button>
           </div>
           <div class="ipForm">
             <div>
-              <label for="ips">IPv4 addresses, one per line or separated by commas</label>
-              <textarea
-                spellcheck="false"
-                id="ips"
-                rows="5"
-                placeholder="192.168.1.101&#10;192.168.1.102&#10;192.168.1.103"
-              ></textarea>
-              <p class="mut">
-                Enter IP addresses the controller can reach. Use a test cluster with CQL authentication
-                and TLS disabled.
-              </p>
+              <div id="ipRows"></div>
+              <details class="bulk" id="ipBulk">
+                <summary>Add multiple IP addresses</summary>
+                <label for="ips">IPv4 addresses, one per line or separated by commas</label>
+                <textarea
+                  id="ips"
+                  rows="3"
+                  spellcheck="false"
+                  placeholder="192.168.1.101, 192.168.1.102"
+                ></textarea>
+                <button id="appendIps">Add to list</button>
+              </details>
+              <p class="mut" id="ipHint"></p>
             </div>
             <div>
               <label
@@ -78,6 +98,7 @@
           </div>
           <div class="actions">
             <button class="primary" id="connect">Check and connect</button>
+            <a class="next" id="toMonitor" href="#monitor" hidden>Monitor nodes →</a>
             <a class="next" id="toExperiment" href="#experiment" hidden>Configure experiment →</a>
           </div>
           <div id="connected" aria-live="polite"></div>
@@ -121,6 +142,20 @@
             <label>Initial node count<select id="count"></select></label>
             <button class="primary" id="start">Start</button><button id="stop">Stop</button>
             <button id="nst">Status</button><a class="next" href="#experiment">Configure experiment →</a>
+          </div>
+          <div id="expansion" hidden>
+            <hr />
+            <h2>Expand the running cluster</h2>
+            <p>
+              Save a new host above, then join it here. DBMetron will check its storage and record host
+              metrics during the join.
+            </p>
+            <div class="actions">
+              <label>New member<select id="candidate"></select></label
+              ><button id="join" class="primary">Join cluster</button
+              ><a href="#monitor">Monitor nodes →</a>
+            </div>
+            <p class="mut" id="joinHint"></p>
           </div>
           <pre id="nstat" hidden></pre>
           <details class="danger">
@@ -169,13 +204,28 @@
           </div>
           <button class="red" id="cancel" disabled>Cancel job</button>
         </div>
+        <section id="recordPanel">
+          <h2>Record host metrics</h2>
+          <p id="recordInfo"></p>
+          <div class="actions">
+            <label
+              >Duration (seconds)<input id="duration" type="number" min="10" max="86400" value="300"
+            /></label>
+            <button class="primary" id="record">Start recording</button
+            ><a href="#setup">Configure nodes →</a>
+          </div>
+        </section>
         <div class="tiles" id="kpis"></div>
-        <section>
+        <section id="performance">
           <h2>YCSB performance</h2>
           <div id="chart"></div>
         </section>
         <section>
-          <h2>Resource usage by node</h2>
+          <div class="section-title">
+            <h2>Resource usage by node</h2>
+            <span id="coverage"></span>
+          </div>
+          <div id="hostCards"></div>
           <div id="latest"></div>
           <p class="mut" id="resourceHelp">
             CPU, RAM, and network metrics cover the host. The last two columns show container metrics

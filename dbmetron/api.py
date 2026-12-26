@@ -5,7 +5,7 @@ import threading
 
 from flask import Flask, abort, jsonify, request, send_file
 
-from . import __version__, cluster, experiment
+from . import __version__, cluster, experiment, recording
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS
 from .connections import IPStore
 from .job import JOB
@@ -66,6 +66,18 @@ def create_app(root=DATA):
             version=__version__,
             interval=INTERVAL,
             default=DEFAULT,
+            databases={
+                k: dict(
+                    label=adapter.label,
+                    summary=adapter.summary,
+                    modes=[
+                        mode
+                        for mode, registry in (("ip", ip_stores), ("managed", stores))
+                        if k in registry
+                    ],
+                )
+                for k, adapter in {**ADAPTERS, **IP_ADAPTERS}.items()
+            },
             ip_engines={
                 key: dict(
                     label=s.db.label,
@@ -74,6 +86,8 @@ def create_app(root=DATA):
                     specific=list(s.db.test_fields),
                     default_port=s.db.default_port,
                     protocol=s.db.protocol,
+                    hint=s.db.hint,
+                    identity_fields=s.db.identity_fields,
                     namespace_label=s.db.namespace_label,
                 )
                 for key, s in ip_stores.items()
@@ -84,6 +98,8 @@ def create_app(root=DATA):
                     label=s.db.label,
                     hint=s.db.hint,
                     seed=s.db.seed,
+                    load_warning=s.db.load_warning,
+                    supports_join=s.db.supports_join,
                     cluster=s.db.cluster_fields,
                     node=s.node_fields,
                     test=s.test_fields,
@@ -153,6 +169,20 @@ def create_app(root=DATA):
                     s,
                     integer(b.get("count"), 1, n, "Initial node count"),
                 )
+            elif action == "join":
+                target = b.get("name")
+                if (
+                    not isinstance(target, str)
+                    or not target
+                    or b.get("confirm_join") is not True
+                ):
+                    raise LabError("Confirm the managed node join first.")
+                nodes = recording.participants(s, target=target)
+                if nodes[-1]["ip"] != b.get("ip"):
+                    raise LabError(
+                        "The target address changed. Refresh Infrastructure."
+                    )
+                JOB.start(s.job_key, "Join node", recording.run, s, nodes)
             elif action == "stop":
                 if not active:
                     raise LabError("No active cluster.")
@@ -180,6 +210,16 @@ def create_app(root=DATA):
                 )
             else:
                 abort(404)
+        return jsonify(ok=True)
+
+    @app.post("/api/record")
+    def record():
+        s = current()
+        data = body()
+        with JOB.lock:
+            nodes = recording.participants(s, data.get("profile"))
+            duration = integer(data.get("duration"), 10, 86400, "Recording duration")
+            JOB.start(s.job_key, "Host recording", recording.run, s, nodes, duration)
         return jsonify(ok=True)
 
     @app.post("/api/plan")
@@ -210,14 +250,20 @@ def create_app(root=DATA):
         with JOB.lock:
             visible = JOB.engine in ("", s.job_key)
             return jsonify(
-                title=JOB.title,
-                status=JOB.status,
-                phase=JOB.phase,
+                title=JOB.title if visible or JOB.busy() else "",
+                status=JOB.status if visible or JOB.busy() else "idle",
+                phase=JOB.phase if visible else "",
                 engine=JOB.engine,
                 log=JOB.log[-400:] if visible else [],
                 series=JOB.series[-720:] if visible else [],
                 latest=JOB.latest.copy() if visible else {},
-                run_id=JOB.run_id,
+                kind=JOB.kind if visible else "",
+                hosts=JOB.hosts.copy() if visible else {},
+                errors=JOB.errors.copy() if visible else {},
+                trends={key: list(rows) for key, rows in JOB.trends.items()}
+                if visible
+                else {},
+                run_id=JOB.run_id if visible else None,
                 state=s.state(),
             )
 

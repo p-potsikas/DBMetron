@@ -654,3 +654,194 @@ textarea::placeholder {
     padding: 8px 6px;
   }
 }
+#engine {
+  color: white;
+  background: #1f3a55;
+  border-color: #41617a;
+}
+#picker {
+  width: min(565px, 94%);
+  border: 0;
+  border-radius: 20px;
+  box-shadow: 0 25px 100px #001d3460;
+  padding: 0;
+  background: var(--card);
+  color: var(--ink);
+}
+#picker::backdrop {
+  background: rgba(7, 29, 48, 0.65);
+  backdrop-filter: blur(7px);
+}
+.pickerTop,
+.pickerFoot,
+.endpoint,
+.capabilities {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pickerTop {
+  padding: 21px 28px;
+  background: var(--nav);
+  font-size: 21px;
+  font-weight: 720;
+  color: white;
+}
+.pickerTop span {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+  color: #bcdbeb;
+}
+.pickerBody {
+  padding: clamp(18px, 4vw, 32px);
+}
+.pickerFoot {
+  justify-content: space-between;
+  margin-top: 18px;
+  font-size: 13px;
+  color: var(--mut);
+}
+.database {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  margin-top: 22px;
+  border: 1px solid var(--teal);
+  border-radius: 13px;
+  text-align: left;
+  background: var(--soft);
+  padding: 20px;
+  color: var(--ink);
+}
+.database strong {
+  font-size: 20px;
+  letter-spacing: -0.3px;
+}
+.database > span {
+  font-size: 13px;
+  color: var(--mut);
+  font-weight: 500;
+}
+.database .proceed {
+  margin-top: 10px;
+  font-weight: 700;
+  color: var(--teal);
+  font-size: 15px;
+}
+.capabilities {
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.capabilities b {
+  font-size: 12px;
+  background: var(--card);
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--teal);
+}
+.endpoint {
+  margin-bottom: 10px;
+}
+.endpoint span {
+  font-size: 13px;
+  color: var(--mut);
+  min-width: 55px;
+}
+.endpoint button {
+  padding: 6px 12px;
+  font-size: 18px;
+}
+#ipRows {
+  max-height: 360px;
+  overflow: auto;
+  padding: 3px;
+}
+#hostCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr));
+  gap: 14px;
+  margin: 16px 0;
+}
+.host {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 15px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.signals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.signals > div {
+  border-radius: 8px;
+  background: var(--bg);
+  padding: 10px;
+  color: var(--teal);
+  font-size: 12px;
+}
+.signals > div:nth-child(even) {
+  color: var(--blue);
+}
+.signals strong {
+  display: block;
+  color: var(--ink);
+  font-size: 17px;
+}
+.signals small {
+  font-weight: 500;
+  color: var(--mut);
+  font-size: 11px;
+}
+.signals svg {
+  width: 100%;
+  height: 28px;
+  display: block;
+  margin-top: 6px;
+}
+#candidate {
+  min-width: min(215px, 100%);
+}
+#duration {
+  max-width: 180px;
+}
+#joinHint,
+.host .warn {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  #engine {
+    font-size: 13px;
+  }
+  #ipStatus:empty {
+    display: none;
+  }
+  .endpoint {
+    gap: 6px;
+  }
+  .database {
+    padding: 15px;
+  }
+}
+
+.endpoint .login {
+  max-width: 175px;
+}
+@media (max-width: 540px) {
+  .endpoint {
+    display: grid;
+    grid-template-columns: 55px minmax(0, 1fr) 40px;
+  }
+  .endpoint .login {
+    max-width: none;
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .endpoint button {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}

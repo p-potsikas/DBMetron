@@ -20,6 +20,12 @@ All paths in this table are relative to the `dbmetron/` Python package.
 | `workloads/ycsb.py` | Workload generation, process management, interval parsing, and phase statistics |
 | `probe.py`, `metrics.py` | Linux and cgroup v2 counters, sample differences, and time-weighted summaries |
 
+## Database selection
+
+The chooser reads `GET /api/engines`. Its `databases` map contains the union of registered managed and IP adapters. An engine can offer one or both modes. Keep the same key, display label and `summary` on paired adapters. The interface renders the protocol and default port, the supported modes and the labels from the adapter's own test fields.
+
+For IP mode, define `hint` and an `identity_fields` mapping from verified node attributes to table headings. For managed mode, set `load_warning` to describe the actual consequences of a fresh load. Set `supports_join=True` only if the adapter implements both `check_join(members, peer, cluster)` and `join(members, peer, cluster)`. The first checks the active cluster and stages the host. The second must verify the new membership before returning the final status. Reuse the common monitoring implementation in [recording.py](../dbmetron/recording.py).
+
 ## Managed clusters
 
 1. Create a subclass of `Adapter` in `dbmetron/adapters/<key>.py`. Choose a stable lowercase `key` using letters, digits, and underscores. Provide a display `label`, a unique `container` name, and a fully qualified Java class name in `binding`. Leave `legacy_layout=False` to isolate the engine's settings in `labdata/engines/<key>/`. Managed Cassandra retains the original directory layout.
@@ -54,7 +60,7 @@ The shared runner owns record count, field sizes, read and update ratios, key di
 
 An `EndpointAdapter` and `IPStore` use the same workload generator, measurement windows, collector, and exports. The base class blocks `launch`, `stop`, and `wipe`. Keep the topology action set to `none`.
 
-Register the implementation in `IP_ADAPTERS` under the same key used by `ADAPTERS`. Declare `protocol`, `default_port`, and `namespace_label`. Use [ExistingCassandra](../dbmetron/adapters/cassandra_ip.py) as a reference.
+Register the implementation in `IP_ADAPTERS`. If a managed adapter exists for the same database, use its key. Declare `protocol`, `default_port`, and `namespace_label`. Use [ExistingCassandra](../dbmetron/adapters/cassandra_ip.py) as a reference.
 
 - `identify(nodes)` verifies each endpoint and its cluster membership. Return one entry per address in input order with `host_id`, `cluster_name`, `version`, `datacenter`, and `known_nodes`.
 - `preflight(nodes, test, status)` rechecks node identities before any benchmark writes.
@@ -67,7 +73,10 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 
 | Request | Purpose |
 | --- | --- |
-| `POST /api/connect` | Validate `ips`, a shared `port`, and an optional `ssh_user`. The response contains a new `profile` identifier. |
+| `POST /api/connect` | Validate `ips`, a shared `port`, an optional `ssh_user` and an optional `ssh_users` map of registered IPs to SSH login overrides. The response contains a new `profile` identifier. |
+| `POST /api/record` | Start a host recording with `duration` in seconds and the current IP profile. Managed mode uses the saved hosts. |
+| `POST /api/cancel` | End a recording early or cancel the current job for the selected database and mode. |
+| `POST /api/cluster/join` | Managed mode only. Supply the saved host's `name`, `ip` and explicit `confirm_join: true` after confirming the change. |
 | `POST /api/plan` | Submit the profile and experiment settings to inspect the estimate and whether a load is required. |
 | `POST /api/test` | Submit the same profile and experiment settings. Include `confirm_load: true` only after reviewing and accepting a load. |
 | `GET /api/job` | Read progress, current phase, recent samples, and the active run ID. |

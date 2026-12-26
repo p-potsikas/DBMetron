@@ -18,6 +18,10 @@ class Adapter(ABC):
     dataset_fields = ("gb",)
     actions: ClassVar[dict] = {"none": "No change"}
     hint = ""
+    summary = ""
+    supports_join = False
+    load_warning = "Replace the benchmark dataset"
+    identity_fields: ClassVar[dict] = {"version": "Version"}
     seed = False
 
     def validate_node(self, node):

@@ -59,6 +59,9 @@ class ExistingCassandra(EndpointAdapter):
     label = Cassandra.label
     binding = Cassandra.binding
     protocol = "CQL"
+    summary = Cassandra.summary
+    hint = "Use an isolated test cluster with CQL authentication and TLS disabled."
+    identity_fields = {"version": "Cassandra version", "datacenter": "Datacenter"}
     namespace_label = "keyspace"
     default_port = 9042
     test_fields = {k: Cassandra.test_fields[k] for k in ("rf", "cl", "compression")}

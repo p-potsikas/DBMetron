@@ -85,7 +85,21 @@ class IPStore(Store):
         user = str(data.get("ssh_user", "")).strip()
         if user and not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user):
             raise LabError("Invalid SSH username.")
-        nodes = [dict(name=ip, ip=ip, port=port, user=user) for ip in ips]
+        users = data.get("ssh_users", {})
+        if (
+            not isinstance(users, dict)
+            or (users and not user)
+            or any(
+                ip not in ips
+                or not isinstance(login, str)
+                or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login)
+                for ip, login in users.items()
+            )
+        ):
+            raise LabError("Invalid per-node SSH username or address.")
+        nodes = [
+            dict(name=ip, ip=ip, port=port, user=users.get(ip, user)) for ip in ips
+        ]
         info = self.db.identify(nodes)
         for node, details in zip(nodes, info, strict=True):
             node.update(details)

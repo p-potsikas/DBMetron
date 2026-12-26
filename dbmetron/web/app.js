@@ -10,6 +10,7 @@ const label = {
   error: "Failed",
   cancelled: "Cancelled",
   startup: "Starting YCSB",
+  observe: "Recording",
   prepare: "Preparing",
   load: "Loading data",
   warmup: "Warmup",
@@ -135,16 +136,74 @@ function row(node) {
   tr.insertCell().append(del);
   $("nodes").append(tr);
 }
+function numberRows() {
+  const rows = [...$("ipRows").children];
+  $("ipCount").textContent = rows.length;
+  rows.forEach((row, i) => {
+    const name = "Node " + (i + 1);
+    row.querySelector("span").textContent = name;
+    row.querySelector("input").setAttribute("aria-label", name + " IPv4 address");
+    row.querySelector(".login").setAttribute("aria-label", name + " SSH username override");
+    row.querySelector("button").setAttribute("aria-label", "Remove " + name);
+  });
+}
+function ipRow(address = "", login = "") {
+  const line = document.createElement("div");
+  line.className = "endpoint";
+  line.innerHTML =
+    '<span></span><input type="text" inputmode="decimal" spellcheck="false" class="address" placeholder="IPv4 address" /><input class="login" type="text" autocomplete="off" placeholder="SSH user (optional)" /><button class="red" title="Remove node">×</button>';
+  const input = line.querySelector("input");
+  input.value = address;
+  line.querySelector(".login").value = login;
+  line.querySelector(".login").hidden = !$("sshEnabled").checked;
+  line.querySelector("button").onclick = () => {
+    line.remove();
+    numberRows();
+    changed();
+  };
+  $("ipRows").append(line);
+  numberRows();
+  return input;
+}
+function ipInputs() {
+  return [...$("ipRows").querySelectorAll(".address")];
+}
+function appendIps() {
+  const list = $("ips")
+    .value.trim()
+    .split(/[,;\s]+/)
+    .filter(Boolean);
+  if (!list.length) throw Error("Enter at least one node IPv4 address.");
+  const seen = new Set(ipInputs().map((x) => x.value.trim()));
+  for (const ip of list) {
+    if (seen.has(ip)) throw Error("Duplicate IP address · " + ip);
+    seen.add(ip);
+  }
+  const blanks = ipInputs().filter((el) => !el.value.trim());
+  for (const ip of list) (blanks.shift() || ipRow()).value = ip;
+  $("ips").value = "";
+  $("ipBulk").open = false;
+  changed();
+}
 function ipHints() {
   const ssh = $("sshEnabled").checked;
   $("sshLogin").hidden = !ssh;
+  $("ipRows")
+    .querySelectorAll(".login")
+    .forEach((el) => (el.hidden = !ssh));
   $("sshInfo").textContent = ssh
-    ? "The controller needs SSH key access. Each node needs Python 3 and iproute2."
+    ? "Leave the optional SSH user blank to use the shared login. Each Linux node needs SSH key access, Python 3 and iproute2."
     : schema.protocol + " alone provides throughput, latency, and error counts.";
 }
 function setupIP() {
   $("portName").textContent = schema.protocol + " port";
-  $("ips").value = cfg.nodes.map((n) => n.ip).join("\n");
+  $("ipHint").textContent = "Adding a node registers an existing member for measurement. " + schema.hint;
+  $("ipRows").replaceChildren();
+  $("ips").value = "";
+  $("ipBulk").open = false;
+  if (cfg.nodes.length)
+    cfg.nodes.forEach((n) => ipRow(n.ip, n.user === cfg.cluster.ssh_user ? "" : n.user));
+  else ipRow();
   $("cqlPort").value = cfg.cluster.port;
   $("sshEnabled").checked = !!cfg.cluster.ssh_user;
   $("sshUser").value = cfg.cluster.ssh_user || "";
@@ -156,8 +215,13 @@ function setupIP() {
       esc(cfg.cluster.name) +
       "</h2>" +
       table(
-        ["Node IP", "Port", "Version", "Datacenter", "Host metrics"],
-        cfg.nodes.map((n) => [n.ip, n.port, n.version, n.datacenter, n.user ? "SSH" : "Off"]),
+        ["Node IP", "Port", ...Object.values(schema.identity_fields), "Host metrics"],
+        cfg.nodes.map((n) => [
+          n.ip,
+          n.port,
+          ...Object.keys(schema.identity_fields).map((k) => n[k]),
+          n.user ? "SSH · " + n.user : "Off",
+        ]),
       ) +
       (known > cfg.nodes.length
         ? '<p class="warn">The database reports ' +
@@ -168,15 +232,26 @@ function setupIP() {
   controls();
 }
 async function connect() {
+  if ($("ips").value.trim()) appendIps();
+  const ips = ipInputs().map((el) => el.value.trim());
+  if (!ips.length || ips.includes(""))
+    throw Error("Enter an IPv4 address for each node or remove empty rows.");
   const ssh = $("sshEnabled").checked;
   if (ssh && !$("sshUser").value.trim()) throw Error("Enter the SSH username.");
   connecting = true;
   controls();
   try {
     const reply = await api("connect", {
-      ips: $("ips").value,
+      ips,
       port: $("cqlPort").value,
       ssh_user: ssh ? $("sshUser").value.trim() : "",
+      ssh_users: ssh
+        ? Object.fromEntries(
+            [...$("ipRows").querySelectorAll(".login")]
+              .map((el, i) => [ips[i], el.value.trim()])
+              .filter(([, login]) => login),
+          )
+        : {},
     });
     cfg = reply;
     setupIP();
@@ -193,12 +268,14 @@ function setup() {
   const ip = mode === "ip";
   $("modeIp").setAttribute("aria-pressed", String(ip));
   $("modeManaged").setAttribute("aria-pressed", String(!ip));
+  $("infraTitle").textContent = schema.label + " · Infrastructure";
   $("modeIp").hidden = !catalog.ip_engines[engine];
+  $("modeManaged").hidden = !catalog.engines[engine];
   $("managedPanel").hidden = $("manageActions").hidden = ip;
   $("ipPanel").hidden = !ip;
   $("subtitle").textContent = ip
     ? "Connect to an existing " + schema.label + " cluster over " + schema.protocol + "."
-    : "DBMetron creates and manages Docker containers over SSH.";
+    : "Manage " + schema.label + " containers on dedicated hosts over SSH.";
   if (ip) {
     setupIP();
     return;
@@ -278,7 +355,7 @@ async function preview() {
           ? "DBMetron will create a separate " +
             schema.namespace_label +
             " named dbmetron_… and keep existing data."
-          : "Loading a fresh dataset will replace the entire ycsb keyspace."
+          : schema.load_warning + " when loading fresh data."
         : "DBMetron will reuse the existing dataset.") +
       (Number(data.target)
         ? " Latency is measured from the scheduled start time."
@@ -307,7 +384,45 @@ function controls() {
   $("cancel").disabled = !busy || job.engine !== (mode === "ip" ? engine + ".ip" : engine);
   $("modeIp").disabled = $("modeManaged").disabled = busy || connecting;
   $("connect").disabled = busy || connecting;
-  for (const key of ["ips", "cqlPort", "sshEnabled", "sshUser"]) $(key).disabled = busy || connecting;
+  $("ipPanel")
+    .querySelectorAll("button,input,textarea")
+    .forEach((el) => (el.disabled = busy || connecting));
+  $("toMonitor").hidden =
+    dirty || !saved || !cfg.cluster.ssh_user || connecting || job.state.profile !== cfg.profile;
+  $("expansion").hidden = mode !== "managed" || !schema.supports_join || !active || job.state.stopped;
+  const candidates = cfg.nodes.filter((n) => !job.state.active.includes(n.name));
+  const signature = JSON.stringify(candidates.map((n) => [n.name, n.ip]));
+  if ($("candidate").dataset.options !== signature) {
+    $("candidate").dataset.options = signature;
+    $("candidate").innerHTML =
+      candidates.map((n) => option(n.name, n.name + " · " + n.ip)).join("") ||
+      option("", "No spare hosts");
+  }
+  $("join").disabled = $("candidate").disabled = off || !candidates.length;
+  $("joinHint").textContent = dirty
+    ? "Save your changes first."
+    : candidates.length
+      ? "Use a dedicated host with an empty data directory."
+      : "Add a node to the list and save to enable Join cluster.";
+  const canRecord =
+    saved &&
+    !dirty &&
+    !connecting &&
+    (mode === "managed" || (cfg.cluster.ssh_user && cfg.profile === job.state.profile));
+  $("record").disabled = $("duration").disabled = busy || !canRecord;
+  $("recordInfo").textContent = busy
+    ? "One job can run at a time."
+    : canRecord
+      ? "Sample CPU, RAM and network traffic on all " +
+        cfg.nodes.length +
+        " saved hosts every " +
+        catalog.interval +
+        " s without running YCSB. Results include a CSV download."
+      : mode === "ip"
+        ? "Enable SSH monitoring in Infrastructure and select Check and connect."
+        : "Add and save the hosts in Infrastructure.";
+  $("cancel").textContent = busy && job.kind === "recording" ? "Stop recording" : "Cancel job";
+
   $("ipStatus").textContent = connecting
     ? "Checking connections…"
     : dirty
@@ -331,7 +446,7 @@ function controls() {
       $("connected").hidden = true;
     }
   }
-  $("engine").disabled = busy || connecting || dirty || Object.keys(catalog.engines).length < 2;
+  $("engine").disabled = busy || connecting;
 }
 async function check() {
   $("checks").innerHTML = "<p>Checking SSH access…</p>";
@@ -385,7 +500,30 @@ function bindActions() {
     ipHints();
     changed();
   };
+  $("addIp").onclick = () => {
+    ipRow().focus();
+    changed();
+  };
+  bind("appendIps", appendIps);
   bind("connect", connect);
+  bind("record", () => start("record", { duration: $("duration").value, profile: cfg.profile }));
+  bind("join", () => {
+    const peer = cfg.nodes.find((n) => n.name === $("candidate").value);
+    if (!peer) throw Error("Select a saved non-member first.");
+    if (
+      confirm(
+        "Join " +
+          peer.name +
+          " (" +
+          peer.ip +
+          ") to " +
+          cfg.cluster.name +
+          "? This starts a container and redistributes data on the live cluster. Remote work may continue after cancellation.",
+      )
+    ) {
+      return start("cluster/join", { name: peer.name, ip: peer.ip, confirm_join: true });
+    }
+  });
   bind("bulk", () => {
     const ips = $("bulkIps")
       .value.trim()
@@ -474,9 +612,7 @@ function bindActions() {
               " GB of data? The " +
               schema.namespace_label +
               " will remain after the experiment."
-          : "Replace the entire ycsb keyspace on cluster " +
-              cfg.cluster.name +
-              " and clear its snapshots? This cannot be undone.",
+          : schema.load_warning + " on cluster " + cfg.cluster.name + "? This cannot be undone.",
       )
     )
       return;
@@ -484,16 +620,17 @@ function bindActions() {
   });
   bind("cancel", () => api("cancel", {}));
   bind("refresh", runs);
-  $("engine").onchange = async () => {
-    try {
-      await selectEngine($("engine").value);
-    } catch (e) {
-      message(e.message);
-    }
+  $("engine").onclick = () => {
+    $("dismiss").hidden = false;
+    $("picker").showModal();
   };
+  $("picker").oncancel = (event) => {
+    if (!engine) event.preventDefault();
+  };
+  $("dismiss").onclick = () => $("picker").close();
   window.addEventListener("hashchange", () => {
     message();
-    page();
+    if (cfg) page();
   });
 }
 function chart(rows) {
@@ -569,21 +706,101 @@ function chart(rows) {
     '<p class="mut"><b style="color:var(--teal)">● Read</b> &nbsp; <b style="color:var(--blue)">● Update</b> &nbsp; Shading marks the topology change.</p>'
   );
 }
-const hostHeads = [
-  "CPU (%)",
-  "RAM (MiB)",
-  "RX (Mbit/s)",
-  "TX (Mbit/s)",
-  "Container CPU (cores)",
-  "Container RAM (MiB)",
+const hostMetrics = [
+  ["cpu_pct", "CPU (%)"],
+  ["ram_pct", "RAM (%)"],
+  ["ram_used_mib", "RAM (MiB)"],
+  ["rx_mbps", "RX (Mbit/s)"],
+  ["tx_mbps", "TX (Mbit/s)"],
+  ["container_cpu_cores", "Container CPU (cores)"],
+  ["container_ram_mib", "Container RAM (MiB)"],
 ];
-const hostValues = (r, suffix = "") =>
-  ["cpu_pct", "ram_used_mib", "rx_mbps", "tx_mbps", "container_cpu_cores", "container_ram_mib"].map(
-    (k) => fmt(r[k + suffix]),
+const hostHeads = hostMetrics.map(([key, title]) => title);
+const hostValues = (r, suffix = "") => hostMetrics.map(([key]) => fmt(r[key + suffix]));
+function sparkline(samples, key) {
+  const values = samples.map((r) => r[key]);
+  if (!values.some((v) => v != null)) return "";
+  const ceiling = key.endsWith("pct") ? 100 : Math.max(...values.filter(Number.isFinite), 0.001);
+  const points = values.map((v, i) => [
+    (100 * i) / Math.max(1, values.length - 1),
+    23 - (21 * v) / ceiling,
+  ]);
+  const path = points
+    .map(([x, y], i) =>
+      values[i] == null ? "" : (i === 0 || values[i - 1] == null ? "M" : "L") + x + "," + y,
+    )
+    .join(" ");
+  return (
+    '<svg aria-hidden="true" viewBox="0 0 100 25" preserveAspectRatio="none"><path fill="none" stroke="currentColor" stroke-width="1.7" vector-effect="non-scaling-stroke" d="' +
+    path +
+    '"/></svg>'
   );
+}
+function hostCards() {
+  const hosts = Object.entries(job.hosts || {});
+  $("coverage").textContent = hosts.length
+    ? Object.keys(job.latest).length +
+      " / " +
+      hosts.length +
+      (busy ? " reporting" : " with final samples")
+    : "";
+  $("hostCards").innerHTML = hosts
+    .map(([name, ip]) => {
+      const row = Object.hasOwn(job.latest, name) ? job.latest[name] : null;
+      const error = Object.hasOwn(job.errors, name) ? job.errors[name] : "";
+      let card =
+        '<div class="host"><div class="section-title"><strong>' +
+        esc(name) +
+        "</strong><span>" +
+        esc(ip === name ? "" : ip) +
+        "</span></div>";
+      if (!row)
+        return (
+          card +
+          '<p class="' +
+          (error ? "warn" : "mut") +
+          '">' +
+          esc(error || (busy ? "Waiting for a paired sample…" : "No measurement recorded.")) +
+          "</p></div>"
+        );
+      card +=
+        '<p class="mut">' +
+        esc(row.interface) +
+        " · " +
+        fmt(row.elapsed_s, 1) +
+        " s · " +
+        esc(label[row.phase] || row.phase) +
+        '</p><div class="signals">';
+      for (const [key, title, unit] of [
+        ["cpu_pct", "CPU", "%"],
+        ["ram_pct", "RAM", "%"],
+        ["rx_mbps", "RX", "Mbit/s"],
+        ["tx_mbps", "TX", "Mbit/s"],
+      ]) {
+        card +=
+          "<div><span>" +
+          title +
+          "</span><strong>" +
+          fmt(row[key], key.endsWith("pct") ? 1 : 3) +
+          " <small>" +
+          unit +
+          "</small></strong>" +
+          sparkline(job.trends[name] || [], key) +
+          "</div>";
+      }
+      return card + "</div></div>";
+    })
+    .join("");
+}
 function monitor() {
+  hostCards();
+  const resourcesOnly = !!job.kind || (!job.series.length && !busy);
+  $("performance").hidden = $("kpis").hidden = resourcesOnly;
+  $("recordPanel").hidden = busy;
   const r = job.series.at(-1) || {};
-  $("phase").textContent = [job.title, label[job.status], label[job.phase]].filter(Boolean).join(" · ");
+  $("phase").textContent = [job.title, label[job.status], busy ? label[job.phase] : ""]
+    .filter(Boolean)
+    .join(" · ");
   $("kpis").innerHTML = [
     ["Throughput · ops/s", r.ops],
     ["Read p99 · ms", r.read_p99_ms],
@@ -594,18 +811,21 @@ function monitor() {
     .join("");
   $("chart").innerHTML = chart(job.series);
   const latest = Object.values(job.latest);
-  const columns = mode === "ip" ? 4 : hostHeads.length;
+  const columns = mode === "ip" ? 5 : hostHeads.length;
   $("latest").innerHTML = latest.length
     ? table(
-        ["Node", "Phase", "Time (s)", ...hostHeads.slice(0, columns)],
+        ["Node", "Interface", "Phase", "Time (s)", ...hostHeads.slice(0, columns)],
         latest.map((x) => [
           x.node,
+          x.interface,
           label[x.phase],
           fmt(x.elapsed_s, 1),
           ...hostValues(x).slice(0, columns),
         ]),
       )
-    : '<p class="empty">No host metrics recorded.</p>';
+    : busy && Object.keys(job.hosts).length
+      ? ""
+      : '<p class="empty">No host metrics recorded.</p>';
   $("resourceHelp").textContent =
     mode === "ip"
       ? cfg.cluster.ssh_user
@@ -627,7 +847,9 @@ function historyItem(m) {
     resources = r.resources || {},
     warn = r.monitor_warnings || {};
   const state = m.complete
-    ? "Completed"
+    ? Object.keys(warn).length
+      ? "Partial metrics"
+      : "Completed"
     : m.id === job.run_id && busy
       ? "Running"
       : m.status === "cancelled"
@@ -635,7 +857,7 @@ function historyItem(m) {
         : "Incomplete";
   const action =
     t.action === "add" ? "+ " + t.node : t.action === "remove" ? "− " + t.node : "Fixed topology";
-  const phases = ["before", "transition", "after"];
+  const phases = ["observe", "before", "transition", "after"];
   const summary = phases
     .filter((k) => ph[k])
     .map((k) => {
@@ -651,13 +873,23 @@ function historyItem(m) {
         fmt(p.errors),
       ];
     });
-  const columns = m.connection_mode === "ip" ? 4 : hostHeads.length;
+  const columns = m.connection_mode === "ip" ? 5 : hostHeads.length;
   const data = phases.flatMap((k) =>
     Object.entries(resources[k] || {}).map(([n, v]) => [
       label[k],
       n,
+      v.interface,
       v.samples,
       ...hostValues(v, "_mean").slice(0, columns),
+    ]),
+  );
+  const peaks = phases.flatMap((k) =>
+    Object.entries(resources[k] || {}).map(([name, v]) => [
+      label[k],
+      name,
+      v.interface,
+      v.samples,
+      ...hostValues(v, "_peak").slice(0, columns),
     ]),
   );
   const dt = m.started ? new Date(m.started).toLocaleString("en-US") : m.id;
@@ -669,42 +901,54 @@ function historyItem(m) {
     "</strong><span>" +
     esc(m.database) +
     "</span><span>" +
-    esc(t.workload) +
+    (t.workload ? esc(t.workload) + " · " : "") +
+    (m.kind === "recording"
+      ? "Host recording"
+      : m.kind === "join"
+        ? "Managed join"
+        : fmt(t.gb) + " GB") +
     " · " +
-    fmt(t.gb) +
-    " GB · " +
     fmt(m.nodes?.length) +
     (m.nodes?.length === 1 ? " node" : " nodes") +
     "</span><span>" +
-    esc(action) +
+    esc(
+      m.kind === "join"
+        ? "+ " + m.peer.name
+        : m.kind === "recording"
+          ? fmt(m.elapsed_s, 1) + " s"
+          : action,
+    ) +
     '</span><span class="' +
-    (m.complete ? "tag" : "warn") +
+    (m.complete && !Object.keys(warn).length ? "tag" : "warn") +
     '">' +
     state +
     "</span></summary>";
   html += '<p class="mut">' + esc(m.id) + "</p>";
+  if (m.kind && m.connection_mode === "managed") {
+    html += '<p class="mut">' + esc(m.nodes.map((n) => n.name + " · " + n.ip).join(" / ")) + "</p>";
+  }
   if (m.connection_mode === "ip") {
     html +=
       '<p class="mut">IP connection · ' +
       esc((m.nodes || []).map((n) => n.ip).join(", ")) +
-      " · " +
-      esc(t.keyspace) +
+      (t.keyspace ? " · " + esc(t.keyspace) : "") +
       "</p>";
     if (m.measurement?.host_monitoring === false)
       html += '<p class="mut">YCSB metrics only. SSH monitoring was disabled.</p>';
   }
   if (t.note) html += "<p>" + esc(t.note) + "</p>";
+  if (m.stopped_early) html += '<p class="mut">Recording stopped early by the operator.</p>';
   if (m.error) html += '<p class="error">' + esc(m.error) + "</p>";
   for (const [n, e] of Object.entries(warn)) html += '<p class="warn">' + esc(n + " · " + e) + "</p>";
   if (r.transition_seconds != null)
     html +=
       "<p>Transition · " +
       fmt(r.transition_seconds) +
-      " s · Node traffic · " +
-      fmt(r.network_gb) +
-      " GB · " +
-      fmt(r.network_mb_s) +
-      " MB/s</p>";
+      " s" +
+      (r.network_gb == null
+        ? ""
+        : " · Node traffic · " + fmt(r.network_gb) + " GB · " + fmt(r.network_mb_s) + " MB/s") +
+      "</p>";
   if (summary.length)
     html +=
       "<h3>YCSB performance</h3>" +
@@ -725,7 +969,9 @@ function historyItem(m) {
   if (data.length)
     html +=
       "<h3>Average resource usage by node</h3>" +
-      table(["Phase", "Node", "Samples", ...hostHeads.slice(0, columns)], data) +
+      table(["Phase", "Node", "Interface", "Samples", ...hostHeads.slice(0, columns)], data) +
+      "<h3>Peak resource usage by node</h3>" +
+      table(["Phase", "Node", "Interface", "Samples", ...hostHeads.slice(0, columns)], peaks) +
       '<p class="mut">Network metrics include all traffic on the interface. A dash indicates a missing measurement.</p>';
   return (
     html +
@@ -749,7 +995,10 @@ async function runs() {
   const items = await api("runs"),
     open = [...document.querySelectorAll(".run[open]")].map((e) => e.dataset.run);
   $("runs").innerHTML =
-    items.map(historyItem).join("") || '<section class="empty">No results yet.</section>';
+    items
+      .filter((item) => item.engine === engine)
+      .map(historyItem)
+      .join("") || '<section class="empty">No results yet.</section>';
   document.querySelectorAll(".run").forEach((e) => (e.open = open.includes(e.dataset.run)));
 }
 async function tick() {
@@ -781,7 +1030,9 @@ async function tick() {
 }
 async function selectEngine(key, requestedMode = mode) {
   engine = key;
-  mode = catalog.ip_engines[key] && requestedMode === "ip" ? "ip" : "managed";
+  const modes = catalog.databases[key].modes;
+  mode = modes.includes(requestedMode) ? requestedMode : modes[0];
+  planId++;
   try {
     localStorage.setItem("dbmetron.mode", mode);
   } catch {
@@ -789,7 +1040,7 @@ async function selectEngine(key, requestedMode = mode) {
   }
   schema = mode === "ip" ? catalog.ip_engines[key] : catalog.engines[key];
   cfg = await api("config");
-  $("engine").value = key;
+  $("engine").textContent = schema.label + "  ▾";
   $("checks").replaceChildren();
   $("nstat").hidden = true;
   setup();
@@ -801,9 +1052,7 @@ async function init() {
   catalog = await api("engines");
   $("ver").textContent = "v" + catalog.version;
   $("interval").textContent = "Sampling interval · " + catalog.interval + " s";
-  $("engine").innerHTML = Object.entries(catalog.engines)
-    .map(([key, v]) => option(key, v.label))
-    .join("");
+  $("pickerVersion").textContent = "v" + catalog.version;
   bindActions();
   let preference = "ip";
   try {
@@ -816,13 +1065,60 @@ async function init() {
     preference = profile === "managed" ? "managed" : "ip";
     history.replaceState(null, "", location.pathname + location.hash);
   }
-  const activeMode = catalog.running ? (catalog.running.endsWith(".ip") ? "ip" : "managed") : preference;
-  await selectEngine(catalog.running?.split(".")[0] || catalog.default, activeMode);
-  if (!catalog.running && profile === "monitor") {
-    $("sshEnabled").checked = true;
-    ipHints();
+  async function choose(key) {
+    if (engine && dirty && !confirm("Discard unsaved changes?")) return;
+    if (engine) history.replaceState(null, "", "#setup");
+    await selectEngine(key, engine ? mode : preference);
+    if (!catalog.running && profile === "monitor" && mode === "ip" && !cfg.cluster.ssh_user) {
+      $("sshEnabled").checked = true;
+      ipHints();
+      if (cfg.nodes.length) changed();
+    }
+    $("picker").close();
   }
+  for (const [key, db] of Object.entries(catalog.databases)) {
+    const card = document.createElement("button");
+    card.className = "database";
+    const ip = catalog.ip_engines[key];
+    const fields = (ip || catalog.engines[key]).specific.map(
+      (k) => (ip || catalog.engines[key]).test[k].label,
+    );
+    card.innerHTML =
+      "<strong>" +
+      esc(db.label) +
+      "</strong><span>" +
+      esc(db.summary) +
+      '</span><span class="capabilities">' +
+      (ip ? "<b>" + esc(ip.protocol) + " · " + esc(ip.default_port) + "</b>" : "") +
+      (db.modes.includes("managed") ? "<b>Docker management</b>" : "") +
+      "</span><span>" +
+      esc(fields.join(" · ")) +
+      '</span><span class="proceed">Configure ' +
+      esc(db.label) +
+      " →</span>";
+    card.onclick = async () => {
+      card.disabled = true;
+      try {
+        await choose(key);
+      } catch (e) {
+        $("pickTitle").textContent = e.message;
+      } finally {
+        card.disabled = false;
+      }
+    };
+    $("databases").append(card);
+  }
+  if (catalog.running) {
+    await selectEngine(
+      catalog.running.split(".")[0],
+      catalog.running.endsWith(".ip") ? "ip" : "managed",
+    );
+  } else $("picker").showModal();
   async function poll() {
+    if (!cfg) {
+      setTimeout(poll, 2000);
+      return;
+    }
     try {
       await tick();
     } catch (e) {

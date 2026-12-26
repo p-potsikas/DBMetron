@@ -4,9 +4,9 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.3.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.4.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
-[Quick start](#quick-start) · [Architecture](#architecture) · [Requirements](#requirements) · [Host monitoring](#host-monitoring) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [Host monitoring](#host-monitoring) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Use a dedicated test cluster on a private network. This release expects Cassandra connections without CQL authentication or TLS. The dashboard has no login and listens on the controller's loopback interface. Keep it there and use an SSH tunnel for remote access.
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.3.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.3.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.4.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.4.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.3.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.4.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.3.0_all.deb
+sudo apt install ./dbmetron-installer_0.4.0_all.deb
 dbmetron-installer
 ```
 
@@ -34,11 +34,14 @@ dbmetron-installer
 1. **System** opens in your browser using a private setup link on `127.0.0.1:9090`. Approve the initial private Python download if prompted. Review the OS, processor architecture, logical CPUs, RAM, free disk space and software checks.
 2. **Configuration** lets you choose **Connect by IP**, **Connect by IP with SSH monitoring**, or **Manage with Docker**. For a first test against an existing cluster, choose **Connect by IP**. Review the downloads and storage paths.
 3. **Install** starts when you select **Install DBMetron**. Watch the progress log while setup prepares the controller and verifies the Cassandra binding. Keep the installer and any terminal it opened running.
-4. **Launch DBMetron** opens [Infrastructure](http://127.0.0.1:8080/#setup) on the controller. The wizard closes. For a separate workstation, follow [Remote access](#remote-access).
+4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
+5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
+
+Apache Cassandra is the only registered database in v0.4.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
-1. In **01 · Infrastructure**, select **Connect by IP**, enter one IPv4 address per line, and set the shared **CQL port** (default `9042`). Replace these examples with your own addresses.
+1. In **01 · Infrastructure**, select **Connect by IP**. Enter the first IPv4 address and click **Add node** for each additional member. Alternatively, expand **Add multiple IP addresses**, paste your addresses and select **Add to list**. Set the shared **CQL port** (default `9042`).
 
    ```text
    192.168.1.101
@@ -49,17 +52,31 @@ dbmetron-installer
 2. For a first connection test, leave SSH monitoring off and click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
 3. Click **Configure experiment** to set up your [first experiment](#first-experiment). To record resource usage, enable [host monitoring](#host-monitoring) first.
 
+The × button removes an address from the list. Use **Check and connect** to apply any edits. This mode registers existing members for measurement. To grow a managed cluster, see [Join a node without YCSB](#join-a-node-without-ycsb).
+
 The connection check verifies that each IP reaches a distinct member of the same cluster. It saves the profile only after all checks pass. The first benchmark load is a separate step that requires confirmation.
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.3.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.4.0.
 
 ```bash
 bash install.sh
 ```
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
+
+### Upgrade from v0.3.0
+
+Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
+
+```bash
+cd ~/Projects/DBMetron &&
+git pull --ff-only origin main &&
+bash install.sh
+```
+
+Choose **Update installation** to activate the new controller. Verify the saved data path before continuing. A Git pull alone updates the checkout and leaves the installed version unchanged.
 
 ### Start again, update or repair
 
@@ -99,7 +116,7 @@ flowchart TD
     Run -->|CQL checks and schema setup in IP mode| DB
 ```
 
-The controller runs one job at a time. YCSB measures requests from the controller's network location. The optional collector reads Linux counters over one SSH connection per node. It runs a short Python probe on demand, so the nodes need no permanent DBMetron agent.
+The controller runs one job at a time. Standalone recordings and managed joins use the resource collector without starting YCSB. YCSB measures requests from the controller's network location. The optional collector reads Linux counters over one SSH connection per node. It runs a short Python probe on demand, so the nodes need no permanent DBMetron agent.
 
 ### Choose a connection mode
 
@@ -161,7 +178,7 @@ Leave the tunnel open and visit [http://127.0.0.1:8080](http://127.0.0.1:8080) o
 
 ## Host monitoring
 
-Skip this section for a CQL-only benchmark. In IP mode, use the same SSH username on every monitored node.
+Skip this section for a CQL-only benchmark. In IP mode, set a shared SSH username and override it for hosts that use a different account.
 
 **On each Ubuntu database host**, install any missing prerequisites and start the SSH service.
 
@@ -188,7 +205,20 @@ done
 
 If your key has a passphrase, load it into an SSH agent available to the process running DBMetron. Reopen DBMetron from the desktop launcher or run `bash install.sh --launch` in the source directory.
 
-Return to **01 · Infrastructure** (`#setup`), select **Monitor CPU, RAM, and network usage over SSH**, enter the **Shared SSH username**, and click **Check and connect** again. DBMetron tests a resource sample from every listed host. Confirm that each row shows `SSH`.
+Return to **01 · Infrastructure** (`#setup`), select **Monitor CPU, RAM, and network usage over SSH**, enter the **Shared SSH username**, and click **Check and connect** again. You can override that login for individual IPs using the optional SSH user field next to each address. DBMetron tests a resource sample from every listed host. Confirm that each row shows `SSH`.
+
+## Record without a workload
+
+Use this mode to establish an idle baseline or measure a workload generated by a separate client. It runs without YCSB traffic or a database load.
+
+1. Connect the existing cluster with SSH monitoring enabled, or save the dedicated hosts under **Manage with Docker**. A standalone recording includes every saved host, including any spare managed hosts.
+2. Open **Monitor**. Set **Duration (seconds)** from 10 to 86,400, then select **Start recording**. Leave the controller running. Use **Stop recording** to finish early and save the available samples.
+3. Each card shows CPU, RAM, receive (RX) and transmit (TX) rates. The table includes MiB, interface names and sample times. The first rates appear after two counter reads, normally about five seconds apart. A failed host displays an error while the remaining hosts continue.
+4. Open **Results** and expand the recording. Compare time-weighted averages and peaks for each host. Download `resources.csv` for the individual samples and `run.json` for configuration, warnings and summaries.
+
+CPU and RAM describe the Linux host. The monitored network interface is the one associated with the configured IP. For managed Docker installations, cgroup v2 can provide additional container CPU and memory figures. SSH access is necessary for host metrics. A CQL-only connection still supports workload throughput, latency and error measurements.
+
+During a YCSB experiment, DBMetron automatically collects metrics from the participating nodes when monitoring is enabled. Finish a standalone recording before starting another job.
 
 ## First experiment
 
@@ -305,6 +335,16 @@ Use this mode when DBMetron should create and manage Cassandra containers on ded
 3. In **01 · Infrastructure**, select **Manage with Docker**. Use **Add node** or **Add multiple IP addresses**. Enter the SSH usernames, data directories, CPU sets, memory limits, and JVM heap sizes. Set each heap below its container memory limit. The first node is the seed.
 4. Click **Save**, then **Check all nodes**. Review disk, clock, and memory warnings. Set **Initial node count** and click **Start**. Verify that every expected node reports `UN` (Up/Normal) in the status view.
 5. Run a fixed-topology baseline using the [first experiment](#first-experiment) settings before testing a change.
+
+### Join a node without YCSB
+
+1. Prepare a dedicated Docker host with a fresh `cassbench` data directory. Verify SSH key access. Keep the existing cluster running.
+2. Open **Infrastructure → Manage with Docker → Add node**, enter the host settings, and select **Save** and **Check all nodes**.
+3. Under **Expand the running cluster**, select the new member and click **Join cluster**. Check the name and IP before confirming. This starts Cassandra and can redistribute data.
+4. DBMetron verifies the existing membership and cluster name on the seed, checks the target container and storage, and stages the image. Monitoring covers the active hosts and the new host during the join. The controller adds the new member to local state after verifying all expected addresses report `UN` on the seed.
+5. Check **Status** and the saved **Managed join** record in **Results**. This standalone operation does not run cleanup. Review storage and compaction activity before starting another measurement.
+
+If a join times out or is cancelled, the remote bootstrap may continue. Inspect the seed's status and the target container before taking any further action. A standalone join refuses to replace an existing `cassbench` container.
 
 ### Topology changes under load
 

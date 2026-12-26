@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import threading
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from pathlib import Path
 
 from .job import JOB
@@ -33,6 +33,7 @@ COLUMNS = (
     "elapsed_s",
     "phase",
     "node",
+    "ip",
     "interface",
     "interval_s",
     *METRICS,
@@ -142,7 +143,10 @@ class Stream:
 class Monitor:
     """Each worker samples at fixed intervals and on queued phase changes."""
 
-    def __init__(self, nodes, container, path, origin, run_id, engine):
+    def __init__(
+        self, nodes, container, path, origin, run_id, engine, initial_phase="startup"
+    ):
+        self.initial_phase = initial_phase
         self.run_id = run_id
         self.engine = engine
         self.origin = origin
@@ -158,6 +162,9 @@ class Monitor:
         self.csv = csv.DictWriter(self.file, fieldnames=COLUMNS)
         self.csv.writeheader()
         self.file.flush()
+        with JOB.lock:
+            JOB.hosts = {n["name"]: n["ip"] for n in nodes}
+            JOB.trends = {name: deque(maxlen=60) for name in JOB.hosts}
         for node in nodes:
             changes = queue.Queue()
             th = threading.Thread(target=self.worker, args=(node, changes), daemon=True)
@@ -170,7 +177,7 @@ class Monitor:
         try:
             stream = Stream(node, self.container)
             prev = stream.sample()
-            phase = "startup"
+            phase = self.initial_phase
             while True:
                 try:
                     next_phase = changes.get(timeout=INTERVAL)
@@ -184,6 +191,7 @@ class Monitor:
                         elapsed_s=round(elapsed, 4),
                         phase=phase,
                         node=name,
+                        ip=node["ip"],
                         **delta(prev, now),
                     )
                     with self.lock:
@@ -192,14 +200,28 @@ class Monitor:
                         )
                         self.file.flush()
                         self.rows.append(row)
-                        JOB.latest[name] = row
+                        with JOB.lock:
+                            JOB.latest[name] = row
+                            JOB.trends[name].append(
+                                {
+                                    k: row.get(k)
+                                    for k in (
+                                        "cpu_pct",
+                                        "ram_pct",
+                                        "rx_mbps",
+                                        "tx_mbps",
+                                    )
+                                }
+                            )
                 if next_phase is None:
                     break
                 prev, phase = now, next_phase
         except Exception as exc:
             with self.lock:
                 self.warnings[name] = str(exc) or type(exc).__name__
-                JOB.latest.pop(name, None)
+                with JOB.lock:
+                    JOB.errors[name] = self.warnings[name]
+                    JOB.latest.pop(name, None)
                 JOB.say(f"{name} • Host monitoring stopped ({exc})")
         finally:
             if stream:

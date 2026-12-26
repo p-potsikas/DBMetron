@@ -33,11 +33,12 @@ def dir_empty(n):
     ).strip()
 
 
-def launch(n, seed, c):
+def launch(n, seed, c, *, replace=True):
     d = folder(n)
     sh(n, f"test -d {n['data_dir']} && test ! -L {d}")
-    sh(n, f"docker exec {NAME} nodetool drain", 180, check=False)
-    sh(n, f"docker rm -f {NAME}", 60, check=False)
+    if replace:
+        sh(n, f"docker exec {NAME} nodetool drain", 180, check=False)
+        sh(n, f"docker rm -f {NAME}", 60, check=False)
     env = {
         "CASSANDRA_CLUSTER_NAME": c["name"],
         "CASSANDRA_SEEDS": seed["ip"],
@@ -119,6 +120,9 @@ class Cassandra(Adapter):
     container = NAME
     legacy_layout = True
     seed = True
+    supports_join = True
+    summary = "Wide-column database · Cassandra 5.0.x"
+    load_warning = "Replace the entire ycsb keyspace and clear its snapshots"
     hint = "The first node is the seed. Each host stores its data in the cassbench subdirectory."
     cluster_fields: ClassVar[dict] = {
         "name": string("Cluster name", "rebalance", r"[A-Za-z0-9_-]{1,40}"),
@@ -219,8 +223,37 @@ class Cassandra(Adapter):
             raise LabError(
                 f"{peer['name']} • The data directory is not empty. Check its contents before wiping the node."
             )
-        JOB.say(f"Pulling the Cassandra image on {peer['name']} before the experiment")
+        JOB.say(f"Pulling the Cassandra image on {peer['name']}")
         sh(peer, f"docker pull -q cassandra:{cluster['version']}", 1800)
+
+    def check_join(self, nodes, peer, cluster):
+        self.preflight(nodes, {"action": "add"}, self.status(nodes[0]))
+        description = nodetool(nodes[0], "describecluster")
+        match = re.search(r"^\s*Name:\s*(\S+)\s*$", description, re.MULTILINE)
+        if not match or match[1] != cluster["name"]:
+            raise LabError(
+                "The live cluster name differs from the saved settings. Check the seed."
+            )
+        names = sh(peer, "docker ps -a --format '{{.Names}}'").splitlines()
+        if NAME in names:
+            raise LabError(
+                f"{peer['name']} already has a {NAME} container. Check it before joining."
+            )
+        self.stage(peer, cluster)
+
+    def join(self, nodes, peer, cluster):
+        # A standalone join must never drain or remove an existing container.
+        launch(peer, nodes[0], cluster, replace=False)
+        self.ready(peer, 172800)
+        for attempt in range(30):
+            status = self.status(nodes[0])
+            try:
+                self.preflight([*nodes, peer], {"action": "add"}, status)
+                return status
+            except LabError:
+                if attempt == 29:
+                    raise
+                JOB.sleep(2)
 
     def leave(self, peer):
         nodetool(peer, "decommission", 172800)

@@ -124,8 +124,8 @@ async function status() {
     show(3);
     $("next").textContent =
       profile === "managed"
-        ? "Open Infrastructure and add your prepared Docker hosts by IP."
-        : "Open Infrastructure and enter one Cassandra IP address per line" +
+        ? "Choose your database, then add prepared Docker hosts in Infrastructure."
+        : "Choose your database, then enter the node IP addresses in Infrastructure" +
           (profile === "monitor" ? " and your SSH username." : ".");
     $("shortcut").textContent = info.system.startsWith("macOS")
       ? "Open DBMetron from your home Applications folder."

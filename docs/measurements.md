@@ -55,6 +55,12 @@ In `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum
 
 **Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
 
+## Standalone host recording and managed joins
+
+In v0.4.0, `kind=recording` uses the `observe` phase and records all saved nodes. It is suitable for measuring an external client or an idle system. `kind=join` uses the `transition` phase and includes the active members and joining host. Timing starts after the image is staged. Both kinds generate `run.json` and `resources.csv` without YCSB latency or throughput data.
+
+Each live card plots up to 60 recent samples. CPU and RAM use a 0–100% range. Network charts scale to the recent maximum for each direction on each host. Use the numeric rates for cross-host comparisons. The full CSV retains all measured intervals. A host error appears in `result.monitor_warnings` and leaves other streams running. Check this field even when `complete` is true.
+
 ## Resource measurements
 
 The collector reads cumulative Linux counters approximately every five seconds and at phase boundaries. It computes rates from consecutive samples over the node's actual `interval_s`. It skips intervals shorter than 50 ms.
@@ -64,6 +70,7 @@ The collector reads cumulative Linux counters approximately every five seconds a
 | `cpu_pct` | Busy time as a percentage of all logical CPU time from `/proc/stat`, excluding idle, I/O wait, and steal time |
 | `iowait_pct`, `steal_pct` | Percentages of CPU time spent waiting for I/O and taken by the hypervisor |
 | `ram_used_mib`, `ram_pct` | `MemTotal - MemAvailable` in MiB and as a percentage of total RAM |
+| `node`, `ip` | Node identifier and configured IPv4 address. The IP column was added in v0.4.0. |
 | `interface` | Network interface associated with the configured node IP |
 | `rx_bytes`, `tx_bytes` | Bytes received and transmitted during the sample interval |
 | `rx_mbps`, `tx_mbps` | Decimal Mbit/s, calculated as `bytes × 8 / interval_s / 1,000,000` |

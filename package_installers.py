@@ -138,7 +138,7 @@ if __name__ == "__main__":
     (OUT / "SHA256SUMS").write_text(
         "".join(
             f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n"
-            for file in (DMG, DEB)
+            for file in (DMG, *sorted(OUT.glob("dbmetron-installer_*_all.deb")))
             if file.exists()
         )
     )
