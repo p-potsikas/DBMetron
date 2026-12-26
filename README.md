@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.5.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.6.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.5.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.5.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.6.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.6.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.5.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.6.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.5.0_all.deb
+sudo apt install ./dbmetron-installer_0.6.0_all.deb
 dbmetron-installer
 ```
 
@@ -37,7 +37,7 @@ dbmetron-installer
 4. **Launch DBMetron** opens the [dashboard](http://127.0.0.1:8080/#setup) on the controller. For a separate workstation, follow [Remote access](#remote-access).
 5. In **Choose a database**, select **Apache Cassandra**. The dashboard loads its connection modes, CQL settings, identity checks and experiment controls. Use the database button in the header to reopen the chooser. A running job reopens directly in its own database and mode.
 
-Apache Cassandra is the only registered database in v0.5.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.6.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -49,7 +49,7 @@ Apache Cassandra is the only registered database in v0.5.0. The [adapter guide](
    192.168.1.103
    ```
 
-2. For a first connection test, leave SSH monitoring off and click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
+2. For a host check, enter the Linux username and SSH password in **Node 1** and click **Check node**. See [host monitoring](#host-monitoring) for key access and optional package installation. For a CQL-only test, leave SSH monitoring off. Click **Check and connect**. Verify the cluster name, IPs, Cassandra versions, and datacenters in the returned table.
 3. Click **Configure experiment** to set up your [first experiment](#first-experiment). To record resource usage, enable [host monitoring](#host-monitoring) first.
 
 The × button removes an address from the list. Use **Check and connect** to apply any edits. This mode registers existing members for measurement. To grow a managed cluster, see [Join a node without YCSB](#join-a-node-without-ycsb).
@@ -58,7 +58,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.5.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.6.0.
 
 ```bash
 bash install.sh
@@ -66,7 +66,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 or v0.4.0
+### Upgrade from v0.3.0 through v0.5.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -135,9 +135,9 @@ The modes keep separate configurations and share one run history. The [Docker la
 | Component | What you need |
 | --- | --- |
 | Controller | macOS or Ubuntu, Bash, curl, tar, trusted CA certificates, internet access to GitHub and PyPI for downloads, and a writable home directory |
-| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
+| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, Paramiko, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
 | Existing cluster | Cassandra 5.0.x, a single datacenter for the benchmark's `SimpleStrategy` keyspace, and permission to create a keyspace and table, insert, read, and update rows |
-| Host monitoring | Linux, Python 3, `iproute2`, and SSH key access from the controller to each node |
+| Host monitoring | Linux, Python 3, `iproute2`, and SSH access by key or password from the controller to each node |
 | Operator | A modern browser and, for remote access, an SSH client |
 
 The [wizard](installer/server.py) runs on the Python standard library. It accepts a fixed set of installation profiles over loopback and checks the browser origin and session token. The [installer](installer/core.py) verifies the Python versions in [requirements.txt](requirements.txt) and SHA-256 checksums for downloaded Java and YCSB archives. The dashboard starts after the setup server closes. Docker is needed only on managed remote hosts.
@@ -178,7 +178,7 @@ Leave the tunnel open and visit [http://127.0.0.1:8080](http://127.0.0.1:8080) o
 
 ## Host monitoring
 
-Skip this section for a CQL-only benchmark. In IP mode, set a shared SSH username and override it for hosts that use a different account.
+Skip this section for a CQL-only benchmark. Enter each Linux account next to its IP or set a shared SSH username. The same account runs sudo for any approved package installation.
 
 ### Establish SSH access
 
@@ -190,13 +190,19 @@ sudo apt-get install -y openssh-server
 sudo systemctl enable --now ssh
 ```
 
-**On the controller**, the wizard checks for an SSH client. If it is missing on Ubuntu, run `sudo apt install openssh-client` and rescan. On macOS, check `/usr/bin/ssh`. If you need a new key, generate it as your controller account. Keep existing keys intact.
+**On the controller**, the wizard checks for an SSH client. If it is missing on Ubuntu, run `sudo apt install openssh-client` and rescan. On macOS, check `/usr/bin/ssh`. Choose the login method supported by each node.
+
+**Password access** uses a direct SSH connection to the entered IPv4 address and port (default 22). It requires SSH password authentication on the node. If the server requires a key or additional factors, use the existing OpenSSH setup instead. The password belongs to the Linux account. Cassandra credentials belong to a separate protocol.
+
+The controller checks the SSH host key against its `~/.ssh/known_hosts`. A conflicting key blocks login. For an unknown key, compare the SHA256 fingerprint in the dialog with the value from the node console or administrator. Cancel if you cannot verify it. Approval applies to this login and leaves the file unchanged.
+
+**Key access** uses the controller's OpenSSH configuration or agent. Leave the password field empty. If you need a new key, generate it as your controller account. Keep existing keys intact.
 
 ```bash
 ssh-keygen -t ed25519
 ```
 
-For each node, verify the host key fingerprint against a trusted source on first connection, install the controller's public key if needed, and test noninteractive access. DBMetron requires an already trusted host key. Replace the sample account and addresses before running these commands.
+For each node, verify the host key fingerprint against a trusted source on first connection, install the controller's public key if needed, and test noninteractive access. OpenSSH key mode requires an already trusted host key. Replace the sample account and addresses before running these commands.
 
 ```bash
 for ip in 192.168.1.101 192.168.1.102 192.168.1.103; do
@@ -209,16 +215,18 @@ If your key has a passphrase, load it into an SSH agent available to the process
 
 ### Check and install monitoring dependencies
 
-1. Open **Infrastructure → Connect by IP**. Enter the node addresses, enable **Monitor CPU, RAM, and network usage over SSH**, and supply the shared SSH username. Override the username beside an address if needed. You can run the SSH check before saving the database connection.
-2. Expand **SSH port and authentication** for a custom port or named key. Leave the settings at their defaults to use your controller's OpenSSH configuration and agent. For a named identity, enter a filename such as `id_lab` under `~/.ssh` on the controller. Never paste key contents or passwords. In managed mode, enter optional ports and key filenames in the node table and click **Save**.
-3. In **SSH monitoring setup**, select **Check nodes**. A read-only shell check identifies the operating system and checks for Python 3 and the `ip` command, even when Python is missing. **Check and connect** also runs this check when SSH monitoring is selected. Managed mode includes the check under **Check all nodes**.
-4. Review missing packages and select the Ubuntu hosts to update. Click **Install missing dependencies** and confirm the exact IP addresses and package list. All boxes start unchecked. A fresh check replaces the last plan. Confirmation expires after ten minutes and applies to one attempt. DBMetron checks the package list again before installation.
-5. The controller runs APT over SSH with non-interactive sudo, then verifies host readings on updated machines. Click **Verify monitoring** to test every host. It takes two samples and displays CPU and RAM percentages, the selected interface and both network rates. **Available** means the tools are present. **Verified** means the probe obtained actual readings.
-6. In IP mode, click **Check and connect** again to verify Cassandra membership and save the connection. In managed mode, review the Docker checks separately.
+1. In **Infrastructure → Connect by IP**, fill in the IPv4 address, **SSH / sudo username** and optional **SSH password** on **Node 1**. Open **SSH port and authentication** to change the port or select a named key such as `id_lab` under `~/.ssh`. Choose **Check node** to inspect only this IP. You can do this before saving a connection and even if Cassandra is absent.
+2. Use **Add node** for additional addresses. **Check nodes** inspects all rows. In managed mode, add your hosts, fill in their Linux logins and optional passwords, select **Save**, then **Check all nodes**.
+3. Review the **Apache Cassandra** and **Monitoring** columns separately. The read-only check looks for Cassandra packages, common executable paths, the service, a running JVM and recognizable Docker containers. **Not detected** means no visible evidence was found. Custom installations or limited Docker permissions can hide a database. Only **Check and connect** checks cluster membership over CQL.
+4. **Review installation** lists eligible Ubuntu hosts and their missing packages. Select only the intended hosts. Enter a separate sudo password for each selected account if required, even if it matches the SSH password. Leave it empty for non-interactive sudo. Select **Install missing dependencies** and confirm the exact IPs and packages. Each plan expires after ten minutes, allows one attempt, and requires a fresh check if the host or package list changes.
+5. The controller checks the installed tools again and verifies live readings after installation. **Verify monitoring** takes two samples and displays CPU and RAM percentages, the network interface and RX/TX rates. **Available** means the tools are present. **Verified** means the probe obtained actual readings.
+6. In IP mode, select **Check and connect** to verify Cassandra membership and save the connection. In managed mode, review the Docker checks separately.
 
-Automatic package installation is limited to Ubuntu hosts with APT and permission to run the required commands using `sudo -n`. The only requested packages are missing entries from `python3` and `iproute2`. APT refreshes repository metadata and can install required dependencies. DBMetron does not install Docker, change SSH access, disable swap or start Cassandra as part of this operation. No sudo access is needed for routine host sampling on a standard Ubuntu installation.
+The dashboard keeps a temporary SSH session handle in the current tab. The controller reuses the authenticated transport for checks, hardware inventory and live samples. Passwords are excluded from profiles, logs, command arguments and exports. The sudo password is used only for the confirmed request. Select **Disconnect SSH sessions** to close password connections. They expire after about 15 idle minutes when no job is running. After reloading the page or losing a session, enter the password again and run **Check nodes**.
 
-If sudo requires a password, ask the host administrator to run the following commands on that node, then check it again. Keep existing access controls in place.
+Automatic package installation requires Ubuntu, APT and sudo permissions. The only requested packages are missing entries from `python3` and `iproute2`. APT refreshes repository metadata and can install required dependencies. This operation never installs, starts or configures Cassandra or Docker. It leaves SSH settings and swap unchanged. The controller sends the measurement probe over SSH on demand, so there is no permanent agent to install. No sudo access is needed for routine host sampling on a standard Ubuntu installation.
+
+If the node requires an interactive terminal or blocks the package commands, ask its administrator to install the missing tools locally, then check again. Keep existing access controls in place.
 
 ```bash
 sudo apt-get update
@@ -367,7 +375,7 @@ Use this mode when DBMetron should create and manage Cassandra containers on ded
 
 ### Join a node without YCSB
 
-1. Prepare a dedicated Docker host with a fresh `cassbench` data directory. Verify SSH key access. Keep the existing cluster running.
+1. Prepare a dedicated Docker host with a fresh `cassbench` data directory. Verify SSH access. Keep the existing cluster running.
 2. Open **Infrastructure → Manage with Docker → Add node**, enter the host settings, and select **Save** and **Check all nodes**.
 3. Under **Expand the running cluster**, select the new member and click **Join cluster**. Check the name and IP before confirming. This starts Cassandra and can redistribute data.
 4. DBMetron verifies the existing membership and cluster name on the seed, checks the target container and storage, and stages the image. Monitoring covers the active hosts and the new host during the join. The controller adds the new member to local state after verifying all expected addresses report `UN` on the seed.
@@ -421,9 +429,9 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 | Dashboard unreachable | Verify that the controller process is still running. On the controller, run `curl -fsS http://127.0.0.1:8080/api/engines`. For remote use, check the tunnel and local port. |
 | Connection check fails | Check the shared CQL port, advertised IPv4 addresses, cluster membership, and authentication and TLS requirements. Two addresses for the same host ID are rejected. |
 | Profile changed in another browser | Reload the dashboard, recheck the selected IPs, and review the plan before starting the run. |
-| SSH check fails | Verify the host fingerprint, user, port and key from the controller account. Load a passphrase-protected identity into its agent. |
-| APT installation fails | Check the selected host's sudo policy, package repositories and APT locks. A password prompt requires manual installation by an administrator. |
-| Missing CPU or network samples | Check `measurement.host_monitoring`, SSH batch access, Python 3, `iproute2`, and whether the supplied IP belongs to a local interface on the node. |
+| SSH check fails | Verify the host fingerprint, user, port and credentials. Re-enter the login password if the session expired. Load a passphrase-protected identity into its agent. |
+| APT installation fails | Check the selected host's sudo policy, package repositories and APT locks. Enter the sudo password for the selected account if required. |
+| Missing CPU or network samples | Check `measurement.host_monitoring`, SSH access, Python 3, `iproute2`, and whether the supplied IP belongs to a local interface on the node. |
 | Load fails or a reused table is missing | Inspect `load.log` or `ycsb.log`, check free space, and verify the recorded keyspace. Request a fresh load if needed. |
 | Throughput stays below target | Inspect operation errors and controller CPU and network use before attributing the limit to Cassandra. |
 

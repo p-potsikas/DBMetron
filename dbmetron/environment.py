@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
+from .access import inherit
 from .remote import sh
 from .settings import write_json
 
@@ -75,7 +76,7 @@ def capture(store, nodes, meta, out):
 
     captured = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        entries = list(pool.map(snapshot, nodes))
+        entries = list(pool.map(inherit(snapshot), nodes))
     document = dict(
         schema_version=1,
         run_id=meta["id"],

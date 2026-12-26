@@ -11,6 +11,7 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 
+from . import access
 from .job import JOB
 from .remote import ssh_args
 from .settings import INTERVAL
@@ -102,6 +103,10 @@ def summarize(rows):
 class Stream:
     def __init__(self, node, container):
         cmd = shlex.join(["python3", "-u", "-c", PROBE, node["ip"], container])
+        self.channel = access.channel(node, cmd, 10)
+        if self.channel is not None:
+            self.reader = self.channel.makefile("rb")
+            return
         self.process = subprocess.Popen(
             ssh_args(node, cmd),
             stdin=subprocess.PIPE,
@@ -112,6 +117,12 @@ class Stream:
         )
 
     def sample(self):
+        if self.channel is not None:
+            self.channel.sendall(b"sample\n")
+            line = self.reader.readline(65536)
+            if not line:
+                raise OSError("SSH probe disconnected.")
+            return json.loads(line)
         p = self.process
         p.stdin.write("sample\n")
         p.stdin.flush()
@@ -125,6 +136,10 @@ class Stream:
         return json.loads(line)
 
     def close(self):
+        if self.channel is not None:
+            self.reader.close()
+            self.channel.close()
+            return
         p = self.process
         if p.poll() is None:
             p.terminate()
@@ -167,7 +182,9 @@ class Monitor:
             JOB.trends = {name: deque(maxlen=60) for name in JOB.hosts}
         for node in nodes:
             changes = queue.Queue()
-            th = threading.Thread(target=self.worker, args=(node, changes), daemon=True)
+            th = threading.Thread(
+                target=access.inherit(self.worker), args=(node, changes), daemon=True
+            )
             self.workers.append((changes, th))
             th.start()
 

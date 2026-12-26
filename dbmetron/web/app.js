@@ -21,6 +21,7 @@ const label = {
   settle: "Settling",
   finish: "Finished",
 };
+let sshSession = "";
 let catalog,
   engine,
   mode = "ip",
@@ -51,10 +52,20 @@ async function api(url, body) {
     "/api/" + url + (engine ? "?engine=" + encodeURIComponent(engine) + "&mode=" + mode : ""),
     body === undefined
       ? {}
-      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      : {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(sshSession ? { "X-DBMetron-SSH": sshSession } : {}),
+          },
+          body: JSON.stringify(body),
+        },
   );
   const data = await res.json().catch(() => ({ error: "HTTP error " + res.status }));
-  if (!res.ok) throw Error(data.error);
+  if (!res.ok) {
+    if (data.error?.startsWith("SSH session expired")) sshSession = "";
+    throw Error(data.error);
+  }
   return data;
 }
 function bind(id, fn) {
@@ -121,6 +132,69 @@ function changed() {
   $("checks").replaceChildren();
   controls();
 }
+function passwordField(title) {
+  const el = document.createElement("input");
+  el.type = "password";
+  el.autocomplete = "new-password";
+  el.maxLength = 1024;
+  el.placeholder = title;
+  el.setAttribute("aria-label", title);
+  return el;
+}
+async function signIn(field, ip, user, ssh_port, ssh_key) {
+  if (!field.value) return;
+  if (ssh_key) throw Error("Choose either an SSH password or a named key for " + ip + ".");
+  const data = { ip, user, ssh_port, password: field.value };
+  field.value = "";
+  try {
+    let reply = await api("ssh/login", data);
+    if (reply.fingerprint) {
+      if (
+        !confirm(
+          [
+            "Confirm SSH identity for " + ip + " on port " + (ssh_port || 22),
+            reply.fingerprint,
+            "Compare this fingerprint with the administrator or node console. Continue only if it matches.",
+          ].join("\n\n"),
+        )
+      )
+        throw Error("SSH login cancelled.");
+      reply = await api("ssh/login", { ...data, fingerprint: reply.fingerprint });
+    }
+    if (!reply.session) throw Error("SSH host identity could not be confirmed.");
+    sshSession = reply.session;
+  } catch (e) {
+    throw Error(ip + " · " + e.message);
+  } finally {
+    data.password = "";
+  }
+}
+async function loginNodes(connection) {
+  if (mode === "managed") {
+    for (const row of $("nodes").children) {
+      const read = (k) => row.querySelector('[data-f="' + k + '"]').value.trim();
+      await signIn(
+        row.querySelector("[type=password]"),
+        read("ip"),
+        read("user"),
+        read("ssh_port"),
+        read("ssh_key"),
+      );
+    }
+  } else if (connection.ssh_user) {
+    for (const row of $("ipRows").children) {
+      const ip = row.querySelector(".address").value.trim();
+      if (connection.ips.includes(ip))
+        await signIn(
+          row.querySelector("[type=password]"),
+          ip,
+          connection.ssh_users[ip] || connection.ssh_user,
+          connection.ssh_port,
+          connection.ssh_key,
+        );
+    }
+  }
+}
 function row(node) {
   const tr = document.createElement("tr");
   for (const [k, s] of Object.entries(schema.node)) {
@@ -132,7 +206,9 @@ function row(node) {
       el.maxLength = 63;
       el.autocomplete = "off";
     }
-    tr.insertCell().append(el);
+    const cell = tr.insertCell();
+    cell.append(el);
+    if (k === "user") cell.append(passwordField("SSH password"));
   }
   const del = document.createElement("button");
   del.className = "red edit";
@@ -153,7 +229,8 @@ function numberRows() {
     const name = "Node " + (i + 1);
     row.querySelector("span").textContent = name;
     row.querySelector("input").setAttribute("aria-label", name + " IPv4 address");
-    row.querySelector(".login").setAttribute("aria-label", name + " SSH username override");
+    row.querySelector(".login").setAttribute("aria-label", name + " SSH / sudo username");
+    row.querySelector("[type=password]").setAttribute("aria-label", name + " SSH password");
     row.querySelector("button").setAttribute("aria-label", "Remove " + name);
   });
 }
@@ -161,11 +238,25 @@ function ipRow(address = "", login = "") {
   const line = document.createElement("div");
   line.className = "endpoint";
   line.innerHTML =
-    '<span></span><input type="text" inputmode="decimal" spellcheck="false" class="address" placeholder="IPv4 address" /><input class="login" type="text" autocomplete="off" placeholder="SSH user (optional)" /><button class="red" title="Remove node">×</button>';
-  const input = line.querySelector("input");
+    '<span></span><input type="text" inputmode="decimal" spellcheck="false" class="address" placeholder="IPv4 address" /><button class="red" title="Remove node">×</button><label>SSH / sudo username<input class="login" type="text" autocomplete="off" placeholder="Shared login" /></label><label>SSH password</label><button class="single">Check node</button>';
+  const input = line.querySelector(".address");
   input.value = address;
   line.querySelector(".login").value = login;
-  line.querySelector(".login").hidden = !$("sshEnabled").checked;
+  line.querySelector(".login").placeholder = $("sshUser").value.trim() || "Linux user";
+  line.querySelectorAll("label")[1].append(passwordField("Blank for SSH key"));
+  line.querySelector(".single").onclick = async () => {
+    message();
+    $("sshEnabled").checked = true;
+    ipHints();
+    controls();
+    try {
+      const data = connectionForm(line);
+      await provision("check", data);
+      $("nodeSetup").scrollIntoView({ block: "start" });
+    } catch (error) {
+      message(error.message);
+    }
+  };
   line.querySelector("button").onclick = () => {
     line.remove();
     numberRows();
@@ -198,13 +289,13 @@ function appendIps() {
 function ipHints() {
   const ssh = $("sshEnabled").checked;
   $("sshLogin").hidden = !ssh;
-  $("sshOptions").hidden = !ssh;
-  $("keyLabel").hidden = $("auth").value !== "key";
   $("ipRows")
     .querySelectorAll(".login")
-    .forEach((el) => (el.hidden = !ssh));
+    .forEach((el) => (el.placeholder = (ssh && $("sshUser").value.trim()) || "Linux user"));
+  $("sshOptions").hidden = !ssh;
+  $("keyLabel").hidden = $("auth").value !== "key";
   $("sshInfo").textContent = ssh
-    ? "Leave the optional SSH user blank to use the shared login. Each Linux node needs SSH key access, Python 3 and iproute2."
+    ? "Use each node’s Linux account or the shared username. Enter an SSH password or leave it blank for key access. Passwords are never saved."
     : schema.protocol + " alone provides throughput, latency, and error counts.";
 }
 function setupIP() {
@@ -247,13 +338,22 @@ function setupIP() {
     : "";
   controls();
 }
-function connectionForm() {
-  if ($("ips").value.trim()) appendIps();
-  const ips = ipInputs().map((el) => el.value.trim());
+function connectionForm(single) {
+  if (!single && $("ips").value.trim()) appendIps();
+  const rows = single ? [single] : [...$("ipRows").children];
+  const ips = rows.map((row) => row.querySelector(".address").value.trim());
+  if (
+    new Set(ips).size !== ips.length ||
+    (single && ipInputs().filter((el) => el.value.trim() === ips[0]).length > 1)
+  )
+    throw Error("Each IP address must appear only once.");
   if (!ips.length || ips.includes(""))
     throw Error("Enter an IPv4 address for each node or remove empty rows.");
   const ssh = $("sshEnabled").checked;
-  if (ssh && !$("sshUser").value.trim()) throw Error("Enter the SSH username.");
+  const logins = rows.map((row) => row.querySelector(".login").value.trim());
+  const shared = $("sshUser").value.trim();
+  if (ssh && !shared && logins.some((user) => !user))
+    throw Error("Enter an SSH username for each node or supply a shared username.");
   const named = ssh && $("auth").value === "key";
   if (named && !/^id_[A-Za-z0-9_-]{1,60}$/.test($("keyName").value.trim()))
     throw Error("Enter a key filename such as id_ed25519.");
@@ -262,13 +362,9 @@ function connectionForm() {
     ssh_key: named ? $("keyName").value.trim() : "",
     ips,
     port: $("cqlPort").value,
-    ssh_user: ssh ? $("sshUser").value.trim() : "",
+    ssh_user: ssh ? shared || logins[0] : "",
     ssh_users: ssh
-      ? Object.fromEntries(
-          [...$("ipRows").querySelectorAll(".login")]
-            .map((el, i) => [ips[i], el.value.trim()])
-            .filter(([, login]) => login),
-        )
+      ? Object.fromEntries(logins.map((login, i) => [ips[i], login]).filter(([, login]) => login))
       : {},
   };
 }
@@ -298,6 +394,7 @@ async function connect() {
 }
 function setup() {
   clearReview();
+  document.querySelectorAll("input[type=password]").forEach((el) => (el.value = ""));
   const ip = mode === "ip";
   $("modeIp").setAttribute("aria-pressed", String(ip));
   $("modeManaged").setAttribute("aria-pressed", String(!ip));
@@ -480,13 +577,15 @@ function controls() {
     }
   }
   $("engine").disabled = busy || connecting || provisioning;
-  $("nodeSetup").hidden = mode === "ip" && !$("sshEnabled").checked;
+  $("nodeSetup").hidden = mode === "ip" && !$("sshEnabled").checked && !sshSession;
+  $("disconnectSSH").hidden = !sshSession;
+  $("disconnectSSH").disabled = busy || provisioning || connecting;
   $("nodeHelp").textContent =
     mode === "managed"
       ? dirty || !saved
         ? "Save your hosts before checking them."
         : "Blank SSH port and key fields use OpenSSH defaults. Named keys must be filenames such as id_ed25519 in ~/.ssh."
-      : "Verify each host key on the controller first. Checks work before you save a connection.";
+      : "Check nodes before saving a connection. Confirm new SSH fingerprints with the node administrator.";
   $("inspectHosts").disabled = $("verifyHosts").disabled =
     busy || connecting || provisioning || (mode === "managed" && (dirty || !saved));
   $("packageList")
@@ -554,16 +653,17 @@ function showReview(result) {
   $("healthSummary").textContent =
     ready + " / " + rows.length + " available · " + verified + " verified";
   $("healthRows").innerHTML = table(
-    ["Host", "OS", "SSH", "Python", "iproute2", "Monitoring", "Details"],
+    ["Host", "SSH", schema.label, "Monitoring", "Python", "iproute2", "OS", "Details"],
     rows.map((r) => {
       const sample = r.sample;
       return [
         r.name === r.ip ? r.ip : r.name + " · " + r.ip,
-        r.os || "—",
         r.ssh ? "Connected" : "Failed",
+        r.database,
+        r.status,
         r.python || (r.ssh ? "Missing" : "—"),
         r.iproute2 ? "Installed" : r.ssh ? "Missing" : "—",
-        r.status,
+        r.os || "—",
         sample
           ? sample.interface +
             " · CPU " +
@@ -583,9 +683,10 @@ function showReview(result) {
   $("healthRows")
     .querySelectorAll("tbody tr")
     .forEach((tr, i) => {
-      const cell = tr.cells[5];
+      const cell = tr.cells[3];
+      tr.cells[2].className = rows[i].database.startsWith("Running") ? "ok" : "warn";
       cell.className = ["Available", "Verified"].includes(rows[i].status) ? "ok" : "warn";
-      tr.cells[6].className = "wraptext";
+      tr.cells[7].className = "wraptext";
     });
   $("review").hidden = !result.token;
   $("packageList").replaceChildren();
@@ -596,13 +697,25 @@ function showReview(result) {
     box.type = "checkbox";
     box.value = row.ip;
     label.append(box, document.createTextNode(row.ip + " · " + row.missing.join(", ")));
-    $("packageList").append(label);
+    const group = document.createElement("div");
+    const secret = passwordField("sudo password for " + row.ip);
+    secret.placeholder = "sudo password (if required)";
+    secret.hidden = true;
+    box.onchange = () => {
+      secret.hidden = !box.checked;
+      if (!box.checked) secret.value = "";
+    };
+    group.append(label, secret);
+    $("packageList").append(group);
   }
   selection();
 }
 async function provision(action, connection) {
   if (provisioning) throw Error("Setup is already running.");
-  const params = { connection: connection || (mode === "ip" ? connectionForm() : {}) };
+  const params = {
+    connection:
+      action === "install" ? review?.connection : connection || (mode === "ip" ? connectionForm() : {}),
+  };
   if (action === "install") {
     const selected = selection();
     if (!review?.token || !selected.length) throw Error("Check nodes and select eligible hosts first.");
@@ -621,7 +734,13 @@ async function provision(action, connection) {
       )
     )
       return;
-    Object.assign(params, { selected, token: review.token, confirm: true });
+    const sudo_passwords = {};
+    for (const box of $("packageList").querySelectorAll("input:checked")) {
+      const secret = box.parentElement.nextElementSibling;
+      if (secret.value) sudo_passwords[box.value] = secret.value;
+      secret.value = "";
+    }
+    Object.assign(params, { selected, token: review.token, confirm: true, sudo_passwords });
   }
   clearReview();
   provisioning = true;
@@ -633,7 +752,9 @@ async function provision(action, connection) {
     install: "Installing and verifying selected hosts…",
   }[action];
   try {
+    if (action !== "install") await loginNodes(params.connection);
     const result = await api("provision/" + action, params);
+    result.connection = params.connection;
     showReview(result);
     if (action === "install") {
       const done = result.rows.filter(
@@ -654,9 +775,10 @@ async function provision(action, connection) {
     }
     return result;
   } catch (error) {
-    $("healthSummary").textContent = "Setup stopped. Check nodes again.";
+    $("healthSummary").textContent = error.message;
     throw error;
   } finally {
+    delete params.sudo_passwords;
     provisioning = false;
     $("nodeSetup").setAttribute("aria-busy", "false");
     controls();
@@ -751,9 +873,32 @@ function bindActions() {
         message(e.message);
       }
     };
-  $("ipPanel").oninput = () => {
+  bind("disconnectSSH", async () => {
+    await api("ssh/logout", {});
+    sshSession = "";
+    clearReview();
+    document.querySelectorAll("input[type=password]").forEach((el) => (el.value = ""));
+    message("SSH password sessions closed.", false);
+  });
+  $("ipPanel").oninput = ({ target }) => {
+    if (target.matches(".login,[type=password]")) $("sshEnabled").checked = true;
+    if (target.id === "sshEnabled" && !target.checked)
+      $("ipRows")
+        .querySelectorAll("input[type=password]")
+        .forEach((el) => (el.value = ""));
+    if (target.id === "sshUser") {
+      for (const row of $("ipRows").children)
+        if (!row.querySelector(".login").value.trim()) row.querySelector("[type=password]").value = "";
+    }
+    if (target.matches(".address,.login"))
+      target.closest(".endpoint").querySelector("[type=password]").value = "";
+
     ipHints();
-    changed();
+    if (target.type === "password") {
+      if (!cfg.cluster.ssh_user) dirty = true;
+      clearReview();
+      controls();
+    } else changed();
   };
   $("addIp").onclick = () => {
     ipRow().focus();
@@ -824,12 +969,21 @@ function bindActions() {
       Object.fromEntries([...tr.querySelectorAll("[data-f]")].map((e) => [e.dataset.f, value(e)])),
     );
     const cluster = Object.fromEntries(Object.keys(schema.cluster).map((k) => [k, value($("c_" + k))]));
+    await loginNodes({});
     cfg = await api("config", { engine, nodes, cluster });
     setup();
     targets();
     message("Settings saved.", false);
   });
-  $("cluster").oninput = $("nodes").oninput = changed;
+  $("cluster").oninput = changed;
+  $("nodes").oninput = ({ target }) => {
+    if (target.type === "password") {
+      clearReview();
+      return;
+    }
+    target.closest("tr").querySelector("[type=password]").value = "";
+    changed();
+  };
   bind("chk", async () => {
     await provision("check");
     await check();

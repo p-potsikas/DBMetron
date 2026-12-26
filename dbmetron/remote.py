@@ -1,10 +1,13 @@
 """SSH transport and host preflight checks."""
 
+import os
+import select
 import shlex
 import subprocess
 import time
 from pathlib import Path
 
+from . import access
 from .job import JOB
 from .settings import SSH, LabError, ssh_options
 
@@ -49,17 +52,76 @@ def ssh_args(node, cmd):
     ]
 
 
-def sh(node, cmd, timeout=60, check=True):
+PROMPT = b"__DBMETRON_SUDO_PASSWORD__"
+
+
+def _execute(channel, timeout, check, secret):
+    deadline = time.monotonic() + timeout
+    out, err = bytearray(), bytearray()
+    try:
+        while True:
+            JOB.checkpoint()
+            if time.monotonic() > deadline:
+                raise LabError("SSH command timed out.")
+            if channel.recv_ready():
+                out.extend(channel.recv(65536))
+            elif channel.recv_stderr_ready():
+                err.extend(channel.recv_stderr(65536))
+                if secret and PROMPT in err:
+                    channel.sendall((secret + "\n").encode())
+                    channel.shutdown_write()
+                    secret = None
+            elif channel.exit_status_ready():
+                break
+            else:
+                time.sleep(0.02)
+        if channel.recv_exit_status() != 0 and check:
+            raise LabError("Remote command failed. Check node permissions.")
+        return out.decode(errors="replace")
+    except (OSError, EOFError):
+        raise LabError("SSH connection interrupted.") from None
+    finally:
+        channel.close()
+
+
+def _sudo_prompt(process, secret, deadline):
+    """Use a pipe only after sudo requests input. Never pass a password as an argument."""
+    pending = b""
+    while process.poll() is None:
+        if time.monotonic() > deadline:
+            raise LabError("sudo prompt timed out.")
+        if select.select([process.stderr], [], [], 0.5)[0]:
+            data = os.read(process.stderr.fileno(), 4096)
+            if not data:
+                return
+            pending += data
+            if PROMPT in pending:
+                process.stdin.write(secret + "\n")
+                process.stdin.flush()
+                return
+            pending = pending[-len(PROMPT) :]
+
+
+def sh(node, cmd, timeout=60, check=True, *, sudo_password=None):
     JOB.checkpoint()
+    if sudo_password:
+        if not cmd.startswith("/usr/bin/sudo -n /usr/bin/apt-get "):
+            raise LabError("Unexpected sudo command.")
+        cmd = cmd.replace("sudo -n ", "sudo -S -p " + PROMPT.decode() + " ", 1)
+    channel = access.channel(node, cmd, timeout)
+    if channel is not None:
+        return _execute(channel, timeout, check, sudo_password)
     p = subprocess.Popen(
         ssh_args(node, cmd),
-        stdout=subprocess.PIPE,
+        stdout=subprocess.DEVNULL if sudo_password else subprocess.PIPE,
         stderr=subprocess.PIPE,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if sudo_password else subprocess.DEVNULL,
         text=True,
     )
     end = time.monotonic() + timeout
     try:
+        if sudo_password:
+            _sudo_prompt(p, sudo_password, end)
         while True:
             try:
                 out, err = p.communicate(timeout=1)
@@ -75,6 +137,8 @@ def sh(node, cmd, timeout=60, check=True):
             p.kill()
             p.communicate()
     if check and p.returncode:
+        if sudo_password:
+            raise LabError("sudo or APT failed. Check credentials and permissions.")
         raise LabError(
             f"{node['name']} • {(err + chr(10) + out).strip()[-900:] or 'Command failed'}"
         )

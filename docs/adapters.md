@@ -15,6 +15,7 @@ All paths in this table are relative to the `dbmetron/` Python package.
 | `connections.py` | IPv4 address parsing, port validation, optional SSH checks, and saved connection profiles |
 | `settings.py` | Field definitions, validation, paths, and persisted state |
 | `api.py` and `web/` | HTTP endpoints and forms generated from the adapter's field definitions |
+| `access.py` | Transient SSH sessions scoped to the current browser tab, IP address, port and Linux username |
 | `job.py`, `remote.py`, `cluster.py` | Single-job scheduling, SSH commands, and cluster operations |
 | `experiment.py` | Measurement phases, topology changes, run identifiers, and exports |
 | `workloads/ycsb.py` | Workload generation, process management, interval parsing, and phase statistics |
@@ -73,10 +74,12 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 
 | Request | Purpose |
 | --- | --- |
+| `POST /api/ssh/login` | Send a single node's `ip`, `user`, optional `ssh_port` and `password`. For an unknown host, verify the returned `fingerprint` independently before resubmitting it with the same login. Keep the resulting `session` in tab memory and pass it in `X-DBMetron-SSH` on subsequent POSTs. |
+| `POST /api/ssh/logout` | Close the password sessions for that handle. |
 | `POST /api/connect` | Validate `ips`, a shared `port`, optional `ssh_port`, `ssh_key`, `ssh_user` and an optional `ssh_users` map of registered IPs to SSH login overrides. The response contains a new `profile` identifier. |
-| `POST /api/provision/check` | Inspect SSH access and missing monitoring tools. IP mode takes the connection form under `connection`. Managed mode reads saved hosts. |
+| `POST /api/provision/check` | Inspect SSH access, local database evidence and missing monitoring tools. IP mode takes the connection form under `connection`. Managed mode reads saved hosts. |
 | `POST /api/provision/verify` | Inspect dependencies and collect paired counters from ready hosts. |
-| `POST /api/provision/install` | Supply the unchanged connection, a fresh review token, selected IPs in `selected` and explicit `confirm: true`. The server controls all package names and operations. |
+| `POST /api/provision/install` | Supply the unchanged connection, a fresh review token, selected IPs in `selected` and explicit `confirm: true`. An optional `sudo_passwords` object maps selected IPs to one-request passwords. The server controls all package names and operations. |
 | `POST /api/record` | Start a host recording with `duration` in seconds and the current IP profile. Managed mode uses the saved hosts. |
 | `POST /api/cancel` | End a recording early or cancel the current job for the selected database and mode. |
 | `POST /api/cluster/join` | Managed mode only. Supply the saved host's `name`, `ip` and explicit `confirm_join: true` after confirming the change. |
@@ -89,3 +92,7 @@ A successful reconnection invalidates older profile identifiers. Refresh stale f
 Review adapter code before registration. Validate names, paths, and command arguments, and keep credentials out of YCSB arguments and saved configuration fields. Operators can download the run metadata and process logs.
 
 [Back to README](../README.md) · [Measurement protocol](measurements.md)
+
+### Database detection over SSH
+
+Register an optional read-only shell check in `provision.CHECKS` under the database key. The module supplies a constant `CHECK` and a `status(values)` formatter. Keep the check independent of Python and sudo, and return only the evidence needed for a status. See [Cassandra detection](../dbmetron/adapters/cassandra_check.py). Missing database software must never enter the monitoring package plan.

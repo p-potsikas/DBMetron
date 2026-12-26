@@ -5,7 +5,7 @@ import threading
 
 from flask import Flask, abort, g, jsonify, request, send_file
 
-from . import __version__, cluster, experiment, recording
+from . import __version__, access, cluster, experiment, recording
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS
 from .connections import IPStore
 from .job import JOB
@@ -30,6 +30,7 @@ def create_app(root=DATA):
     stores = {key: Store(db, root) for key, db in ADAPTERS.items()}
     ip_stores = {key: IPStore(db, root) for key, db in IP_ADAPTERS.items()}
     setup = Provisioner()
+    sessions = access.Sessions(JOB.busy)
     mutation_lock = threading.Lock()
     runs = stores[DEFAULT].runs
 
@@ -67,9 +68,13 @@ def create_app(root=DATA):
                         "Another setup or controller operation is in progress."
                     )
                 g.mutating = True
+            g.handle = request.headers.get("X-DBMetron-SSH")
+            g.access_token = access.current.set(sessions.resolve(g.handle))
 
     @app.teardown_request
     def release_operation(error):
+        if "access_token" in g:
+            access.current.reset(g.pop("access_token"))
         if g.pop("mutating", False):
             mutation_lock.release()
 
@@ -133,6 +138,21 @@ def create_app(root=DATA):
     @app.get("/api/config")
     def config():
         return jsonify(current().config())
+
+    @app.post("/api/ssh/login")
+    def ssh_login():
+        if JOB.busy():
+            raise LabError("Wait for the current job to finish.")
+        response = jsonify(sessions.login(g.handle, body()))
+        response.cache_control.no_store = True
+        return response
+
+    @app.post("/api/ssh/logout")
+    def ssh_logout():
+        if JOB.busy():
+            raise LabError("Wait for the current job to finish.")
+        sessions.logout(g.handle)
+        return jsonify(closed=True)
 
     @app.post("/api/connect")
     def connect():

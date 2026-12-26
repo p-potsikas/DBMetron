@@ -120,7 +120,7 @@ class IPStore(Store):
                     stream.sample()
                 except Exception as exc:
                     raise LabError(
-                        f"{n['ip']} • Could not collect host metrics over SSH. Check your SSH key or disable host monitoring. {exc}"
+                        f"{n['ip']} • Could not collect host metrics over SSH. Check SSH access or disable host monitoring. {exc}"
                     ) from exc
                 finally:
                     if stream:

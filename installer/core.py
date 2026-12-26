@@ -101,7 +101,7 @@ def find_java(previous):
 def python_ready(venv):
     if not venv or not (Path(venv) / "bin/python").exists():
         return False
-    code = """import sys,flask,cassandra.cluster
+    code = """import sys,flask,cassandra.cluster,paramiko
 from importlib.metadata import version
 assert (3,10) <= sys.version_info[:2] <= (3,13)
 for pin in sys.argv[1:]:
@@ -279,7 +279,7 @@ def prepare(folder, cfg, log):
             [sys.executable, "-I", "-m", "venv", cfg["venv"]],
             "Python could not create a virtual environment. Check venv and free space.",
         )
-        log(25, "Installing Flask and the Cassandra driver from PyPI.")
+        log(25, "Installing Flask, Paramiko and the Cassandra driver from PyPI.")
         run(
             [
                 Path(cfg["venv"]) / "bin/python",

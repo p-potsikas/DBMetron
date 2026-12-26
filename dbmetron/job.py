@@ -3,6 +3,7 @@
 import threading
 from datetime import datetime
 
+from .access import inherit
 from .settings import LabError
 
 
@@ -64,7 +65,7 @@ class Job:
                     self.say(f"ERROR • {e}")
                     self.status = "error"
 
-            self.thread = threading.Thread(target=run, daemon=True)
+            self.thread = threading.Thread(target=inherit(run), daemon=True)
             self.thread.start()
 
 

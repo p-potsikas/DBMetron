@@ -2,16 +2,18 @@
 
 import secrets
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 
-from . import metrics
+from . import access, metrics
+from .adapters import cassandra_check
 from .remote import sh
 from .settings import LabError
 
 PACKAGES = ("python3", "iproute2")
 TTL = 600
 # POSIX shell keeps diagnosis available on minimal Ubuntu installations.
-CHECK = r"""
+HOST_CHECK = r"""
 export LC_ALL=C
 ID=unknown
 PRETTY_NAME=unknown
@@ -21,8 +23,16 @@ printf 'python3=%s\niproute2=%s\n' "$(command -v python3)" "$(command -v ip)"
 printf 'version=%s\n' "$(python3 --version 2>/dev/null)"
 if [ -x /usr/bin/apt-get ]; then echo apt=yes; fi
 if [ -x /usr/bin/sudo ]; then echo sudo=yes; fi
-echo check=complete
 """
+CHECKS = {"cassandra": cassandra_check}
+
+
+def command(engine):
+    probe = CHECKS.get(engine)
+    return HOST_CHECK + (probe.CHECK if probe else "") + "\necho check=complete\n"
+
+
+CHECK = command("cassandra")
 UPDATE = "/usr/bin/sudo -n /usr/bin/apt-get update"
 INSTALL = "/usr/bin/sudo -n /usr/bin/apt-get install -y --no-install-recommends --no-remove --no-upgrade "
 
@@ -32,18 +42,21 @@ def diagnose(error):
     text = str(error).lower()
     if "host key" in text or "identification has changed" in text:
         return "Verify this host's SSH fingerprint from the controller before retrying."
+    if "session unavailable" in text:
+        return "SSH session unavailable. Enter the node password again."
     if "permission denied" in text:
-        return "SSH access denied. Check the user, key and SSH agent."
+        return "SSH access denied. Check the username, password or SSH key."
     if "timed out" in text or "timeout" in text:
         return "SSH timed out. Check the network and port."
     return "Could not complete the SSH check. Verify the address, port and key."
 
 
-def inspect(node):
+def inspect(node, engine="cassandra"):
     row = dict(
         ip=node["ip"],
         name=node["name"],
         ssh=False,
+        database="Unknown",
         os=None,
         python=None,
         iproute2=False,
@@ -52,7 +65,7 @@ def inspect(node):
         status="Unreachable",
     )
     try:
-        text = sh(node, CHECK, timeout=20)
+        text = sh(node, command(engine), timeout=20)
         values = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
         if values.get("check") != "complete":
             raise ValueError("Incomplete SSH check")
@@ -61,6 +74,9 @@ def inspect(node):
     missing = [key for key in PACKAGES if not values.get(key)]
     row.update(
         ssh=True,
+        database=CHECKS[engine].status(values)
+        if engine in CHECKS and values.get("kernel") == "Linux"
+        else "Unknown",
         os=values.get("os"),
         python=values.get("version") or None,
         iproute2=bool(values.get("iproute2")),
@@ -113,8 +129,8 @@ def verify(node, container, row):
             stream.close()
 
 
-def install(node, container, approved):
-    row = inspect(node)
+def install(node, container, approved, secret=None, engine="cassandra"):
+    row = inspect(node, engine)
     if not row["installable"] or row["missing"] != approved:
         return dict(
             row,
@@ -124,20 +140,22 @@ def install(node, container, approved):
     # Construct only fixed commands from server-owned package names.
     packages = [p for p in PACKAGES if p in row["missing"]]
     try:
-        sh(node, UPDATE, timeout=180)
-        sh(node, INSTALL + " ".join(packages), timeout=420)
+        options = {"sudo_password": secret} if secret else {}
+        sh(node, UPDATE, timeout=180, **options)
+        sh(node, INSTALL + " ".join(packages), timeout=420, **options)
     except (OSError, LabError) as exc:
         text = str(exc).lower()
         reason = (
-            "Non-interactive sudo denied. Ask the administrator to install the listed packages."
-            if any(
+            "Check sudo permissions and the sudo password, then check this host again."
+            if secret
+            or any(
                 k in text
                 for k in ("password", "sudoers", "not allowed", "a terminal", "sudo:")
             )
             else "Could not complete APT setup. Check SSH, package sources and locks, then check nodes again."
         )
         return dict(row, status="Install failed", detail=reason, installable=False)
-    checked = verify(node, container, inspect(node))
+    checked = verify(node, container, inspect(node, engine))
     if checked["missing"]:
         checked.update(
             installable=False,
@@ -157,7 +175,7 @@ class Provisioner:
             raise LabError("Unknown provisioning action.")
         allowed = {"connection"}
         if action == "install":
-            allowed.update(("token", "selected", "confirm"))
+            allowed.update(("token", "selected", "confirm", "sudo_passwords"))
         if set(body) - allowed:
             raise LabError("Unexpected setup options.")
         connection = body.get("connection", {})
@@ -180,7 +198,15 @@ class Provisioner:
             nodes = store.config()["nodes"]
         if not nodes or any(not node["user"] for node in nodes):
             raise LabError("Provide a node and SSH username first.")
-        scope = (store.job_key, nodes)
+        engine = store.db.key
+        scope = (
+            store.job_key,
+            nodes,
+            [
+                weakref.ref(conn) if (conn := access.client(n)) is not None else None
+                for n in nodes
+            ],
+        )
         container = store.db.container
         if action == "install":
             plan = self.plan
@@ -205,22 +231,29 @@ class Provisioner:
                 or len(set(selected)) != len(selected)
             ):
                 raise LabError("Select only eligible addresses from the reviewed plan.")
+            passwords = body.get("sudo_passwords", {})
+            if not isinstance(passwords, dict) or set(passwords) - set(selected):
+                raise LabError("Provide sudo passwords only for selected hosts.")
+            for secret in passwords.values():
+                access.password(secret)
             self.plan = None
 
             def handle(node):
                 ip = node["ip"]
                 if ip in selected:
-                    return install(node, container, plan["packages"][ip])
+                    return install(
+                        node, container, plan["packages"][ip], passwords.get(ip), engine
+                    )
                 return dict(plan["rows"][ip], installable=False)
         else:
             self.plan = None
 
             def handle(node):
-                row = inspect(node)
+                row = inspect(node, engine)
                 return verify(node, container, row) if action == "verify" else row
 
         with ThreadPoolExecutor(max_workers=4 if action != "install" else 2) as pool:
-            rows = list(pool.map(handle, nodes))
+            rows = list(pool.map(access.inherit(handle), nodes))
         pending = {r["ip"]: r["missing"] for r in rows if r["installable"]}
         token = None
         if action != "install" and pending:

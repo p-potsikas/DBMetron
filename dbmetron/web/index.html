@@ -68,6 +68,10 @@
           <div class="ipForm">
             <div>
               <div id="ipRows"></div>
+              <p class="mut">
+                Check a node with its Linux account. Leave the password blank for SSH keys. Enter
+                credentials only on this controller.
+              </p>
               <details class="bulk" id="ipBulk">
                 <summary>Add multiple IP addresses</summary>
                 <label for="ips">IPv4 addresses, one per line or separated by commas</label>
@@ -106,7 +110,7 @@
                   /></label>
                   <label
                     >Authentication<select id="auth">
-                      <option value="default">OpenSSH config / agent</option>
+                      <option value="default">Node password or OpenSSH</option>
                       <option value="key">Named SSH key</option>
                     </select></label
                   >
@@ -171,12 +175,13 @@
             <span id="healthSummary" role="status"></span>
           </div>
           <p>
-            Check Linux hosts before recording. Automatic installation is available for missing Python 3
-            and iproute2 packages on Ubuntu.
+            Check Cassandra and monitoring tools independently. This check is read-only. The monitoring
+            probe runs over SSH without a permanent agent.
           </p>
           <div class="actions">
             <button id="inspectHosts">Check nodes</button>
-            <button id="verifyHosts">Verify monitoring</button>
+            <button id="verifyHosts">Verify monitoring</button
+            ><button id="disconnectSSH" hidden>Disconnect SSH sessions</button>
           </div>
           <p id="nodeHelp" class="mut"></p>
           <div id="healthRows"></div>
@@ -184,7 +189,9 @@
             <h3>Review installation</h3>
             <p>
               Select the hosts you want to update. DBMetron will refresh APT metadata and request the
-              listed packages and their required dependencies using non-interactive sudo.
+              listed monitoring packages and required dependencies on Ubuntu. Enter the selected
+              account’s sudo password only if required. Leave it blank for passwordless sudo. This action
+              never installs or starts Cassandra.
             </p>
             <div id="packageList"></div>
             <div class="actions">
