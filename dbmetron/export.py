@@ -25,6 +25,8 @@ TRIALS = (
     "p99_ms",
     "operations",
     "elapsed_s",
+    "early_ops",
+    "late_ops",
     "reason",
 )
 TEXT_COLUMNS = {
@@ -184,6 +186,16 @@ def summaries(items):
                 " | ".join(
                     f"{n} · {e}" for n, e in result.get("load_warnings", {}).items()
                 ),
+                t.get("strict_research"),
+                t.get("attempt", 1),
+                t.get("retry_of"),
+                cal.get("result", {}).get("verified_load_threads"),
+                cal.get("result", {}).get("verified_benchmark_threads"),
+                ", ".join(
+                    m.get("failure_diagnostics", {})
+                    .get("driver", {})
+                    .get("exceptions", [])
+                ),
             ]
         )
         for phase, v in result.get("phases", {}).items():
@@ -263,6 +275,12 @@ def summaries(items):
             "Sizes (GB)",
             "Instrumentation notes",
             "Load warnings",
+            "Strict research",
+            "Attempt",
+            "Previous run ID",
+            "Verified Load threads",
+            "Verified Benchmark threads",
+            "Driver exceptions",
         ],
         runs,
     )

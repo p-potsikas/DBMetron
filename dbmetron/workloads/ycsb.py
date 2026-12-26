@@ -359,6 +359,16 @@ def load(db, nodes, t, path):
         return summary
 
 
+class LoadFailure(LabError):
+    """YCSB exited with a recorded Load failure, before any Run."""
+
+    def __init__(self, message, inserted, errors, first_error_s=None):
+        super().__init__(message)
+        self.first_error_s = first_error_s
+        self.inserted = inserted
+        self.errors = errors
+
+
 def load_records(db, nodes, t, path):
     p = spawn(db, nodes, t, True)
     stats = {}
@@ -367,6 +377,7 @@ def load_records(db, nodes, t, path):
     tail = []
     errors = 0
     inserted = 0
+    first_error_s = None
     last = 0
     with lines(p) as stream:
         with path.open("w", encoding="utf-8") as log:
@@ -374,6 +385,13 @@ def load_records(db, nodes, t, path):
                 log.write(line)
                 log.flush()
                 tail = (tail + [line.strip()])[-16:]
+                if first_error_s is None and (
+                    line.startswith(("DBMETRON_DRIVER ", "Error inserting,"))
+                    or re.search(r"\[INSERT-FAILED: Count=[1-9]", line)
+                ):
+                    first_error_s = round(
+                        time.monotonic() - t.get("_load_origin", start), 4
+                    )
                 if m := re.search(
                     r"\[INSERT-FAILED: Count=(\d+)|^\[INSERT-FAILED\], Operations, (\d+)",
                     line,
@@ -381,6 +399,8 @@ def load_records(db, nodes, t, path):
                     errors = max(errors, int(m[1] or m[2]))
                 if m := re.match(r"^\[INSERT\], Return=OK, (\d+)", line):
                     inserted = int(m[1])
+                if m := re.match(r"^\[INSERT\], Return=(?!OK,)[^,]+, (\d+)", line):
+                    errors = max(errors, int(m[1]))
                 collect(stats, line)
                 match = STATUS.match(line)
                 if match and int(match[2]) > count:
@@ -402,9 +422,12 @@ def load_records(db, nodes, t, path):
                         f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3]} records/s"
                     )
         if p.wait() or errors or inserted != t["gb"] * 1_000_000:
-            raise LabError(
+            raise LoadFailure(
                 f"Load failed ({inserted} successful inserts, {errors} errors). Check load.log.\n"
-                + "\n".join(tail)[-640:]
+                + "\n".join(tail)[-640:],
+                inserted,
+                errors,
+                first_error_s,
             )
     JOB.advance(inserted)
     elapsed = time.monotonic() - start

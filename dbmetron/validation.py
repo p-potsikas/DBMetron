@@ -19,6 +19,7 @@ PUBLIC = (
     "version",
     "java",
     "jmx_host_id",
+    "data_free_bytes",
     "status",
     "checks",
     "sample",
@@ -76,7 +77,9 @@ def check(store, nodes, meta, out, stage="preflight", report=None):
             endpoint="127.0.0.1:7199",
         )
     keyspace = (
-        "system" if stage == "preflight" else meta["test"].get("keyspace") or "ycsb"
+        "system"
+        if stage in ("preflight", "after calibration", "calibration capacity")
+        else meta["test"].get("keyspace") or "ycsb"
     )
 
     def probe(n):

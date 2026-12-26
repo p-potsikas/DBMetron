@@ -5,7 +5,7 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from . import __version__, cold, environment, research, validation
+from . import __version__, cold, environment, reliability, research, validation
 from .adapters import fresh
 from .job import JOB, Cancelled
 from .metrics import Monitor
@@ -321,7 +321,12 @@ def reset_benchmark(store, t, nodes, meta):
         store.db.check_space(nodes, t)
     JOB.phase = "reset"
     JOB.step("Clearing previous benchmark data", 0, 0)
-    meta["removed_keyspaces"] = fresh.reset(store, nodes, t["reset"])
+    if t.get("retry_table_id"):
+        meta["removed_keyspaces"] = fresh.reset(
+            store, nodes, t["reset"], retry_id=t["retry_table_id"]
+        )
+    else:
+        meta["removed_keyspaces"] = fresh.reset(store, nodes, t["reset"])
     if store.mode == "managed" and meta["removed_keyspaces"]:
         store.db.clear_snapshots(nodes)
     JOB.checkpoint()
@@ -349,7 +354,7 @@ def run(store, t, passwords=None):
     sizes = t.get("dataset_sizes", [t.get("gb")])
     total = len(targets) * repeats * len(sizes)
     if total == 1:
-        return run_one(store, t, passwords)
+        return attempts(store, t, passwords)
     sid = secrets.token_hex(8)
     start = time.monotonic()
     password_map = passwords or {}
@@ -404,12 +409,73 @@ def run(store, t, passwords=None):
             JOB.say(
                 f"Run {index + 1}/{total} · {size} GB · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"
             )
-            run_one(store, child, password_map.copy())
+            attempts(store, child, password_map.copy())
             previous = child
     finally:
         password_map.clear()
         if JOB.batch:
             JOB.batch["elapsed_s"] = round(time.monotonic() - start, 3)
+
+
+def attempts(store, t, passwords=None):
+    """Retry only a failed YCSB Load, with a new run directory and a verified reset."""
+    if t.get("strict_research") or not t.get("load_recovery"):
+        return run_one(store, t, passwords)
+    try:
+        for index in range(3):
+            JOB.checkpoint()
+            try:
+                return run_one(store, t, passwords.copy() if passwords else None)
+            except ycsb.LoadFailure:
+                JOB.checkpoint()
+                meta = read_json(store.runs / JOB.run_id / "run.json", {})
+                if (
+                    index >= 2
+                    or t["load_threads"] <= 1
+                    or not meta.get("load_table_id")
+                    or not meta.get("failure_diagnostics", {}).get("retry_safe")
+                    or t.get("strict_research")
+                    or meta.get("status") != "error"
+                ):
+                    raise
+                expected = dict(
+                    nodes=t["reset"]["nodes"],
+                    keyspaces=[t["keyspace"] if store.mode == "ip" else "ycsb"],
+                )
+                if fresh.review(store) != expected:
+                    raise LabError(
+                        "Dataset ownership changed. Automatic recovery stopped."
+                    ) from None
+                t.pop("calibration", None)
+                t.update(
+                    thread_mode="manual",
+                    load_threads=max(1, t["load_threads"] // 2),
+                    reset=expected,
+                    retry_table_id=meta["load_table_id"],
+                    retry_of=JOB.run_id,
+                    attempt=index + 2,
+                )
+                if store.mode == "ip":
+                    t["keyspace"] = "dbmetron_" + secrets.token_hex(8)
+                with JOB.lock:
+                    (
+                        JOB.series,
+                        JOB.latest,
+                        JOB.hosts,
+                        JOB.errors,
+                        JOB.trends,
+                        JOB.jmx,
+                    ) = [], {}, {}, {}, {}, {}
+                    JOB.progress = JOB.calibration = JOB.calibration_deadline = (
+                        JOB.timer
+                    ) = None
+                    JOB.output = []
+                JOB.say(
+                    f"Load failed. Preserved {JOB.run_id}. Starting fresh attempt {index + 2}/3 · {t['load_threads']} Load threads."
+                )
+    finally:
+        if passwords:
+            passwords.clear()
 
 
 def run_one(store, t, passwords=None):
@@ -467,12 +533,15 @@ def run_one(store, t, passwords=None):
     )
     if "batch" in t:
         meta["batch"] = t["batch"]
+    marks = {}
+    active_phase = None
     write_json(out / "run.json", meta)
     try:
         JOB.phase = "prepare"
         strict = t.get("strict_research", False)
         if db.key == "cassandra":
             report = validation.check(store, nodes, meta, out)
+            reliability.space(meta, report, "Before reset", t.get("calibration"))
             JOB.checkpoint()
         environment.capture(
             store, nodes + ([peer] if t["action"] == "add" else []), meta, out
@@ -499,8 +568,21 @@ def run_one(store, t, passwords=None):
             )
             write_json(out / "run.json", meta)
         if "operation_count" in t and t["threads"] > t["operation_count"]:
+            if strict:
+                raise LabError(
+                    "The operation limit is below the calibrated benchmark thread count. Strict Research Mode will not reduce threads."
+                )
             t["threads"] = t["operation_count"]
             JOB.say("Using one worker per requested operation for this short run.")
+        if db.key == "cassandra":
+            meta["measurement"]["thread_counts"] = dict(
+                load=t["load_threads"], benchmark=t["threads"], locked=strict
+            )
+            if "calibration" in t:
+                validation.check(store, nodes, meta, out, "after calibration", report)
+                reliability.space(meta, report, "After calibration")
+            marks = reliability.cursors(nodes, db.container, monitoring)
+
         origin = None
         if plan(store, t)["load"]:
             JOB.phase = "load"
@@ -520,7 +602,14 @@ def run_one(store, t, passwords=None):
                 if strict:
                     validation.check(store, nodes, meta, out, "before Load", report)
                     JOB.checkpoint()
+                if t.get("load_recovery") and not strict:
+                    with fresh.session({"port": 9042, **nodes[0]}) as conn:
+                        meta["load_table_id"] = fresh.table_id(
+                            conn, t["keyspace"] if store.mode == "ip" else "ycsb"
+                        )
+                active_phase = "load"
                 origin = measure_load(db, nodes, t, meta, out)
+                active_phase = None
                 if strict:
                     validation.coverage(out, meta, report, "load")
             else:
@@ -540,7 +629,20 @@ def run_one(store, t, passwords=None):
         if strict:
             validation.check(store, nodes, meta, out, "before Run", report)
             JOB.checkpoint()
+        if db.key == "cassandra":
+            marks = reliability.cursors(nodes, db.container, monitoring)
+            active_phase = "before"
         measure(store, nodes, peer, t, meta, out, origin)
+        if active_phase and any(
+            r.get("errors") for r in JOB.series if r["phase"] != "load"
+        ):
+            active_phase = next(
+                r["phase"]
+                for r in JOB.series
+                if r["phase"] != "load" and r.get("errors")
+            )
+            raise LabError("YCSB reported failed operations. See failure diagnostics.")
+        active_phase = None
         if strict:
             validation.coverage(out, meta, report, "before")
         JOB.phase = "settle"
@@ -562,6 +664,34 @@ def run_one(store, t, passwords=None):
         raise
     except Exception as exc:
         meta.update(status="error", error=str(exc))
+        if active_phase:
+            try:
+                if (
+                    active_phase != "load"
+                    and meta["events"]
+                    and not any(
+                        r.get("errors") and r["phase"] == active_phase
+                        for r in JOB.series
+                    )
+                ):
+                    active_phase = next(
+                        (
+                            event["phase"]
+                            for event in reversed(meta["events"])
+                            if event["phase"] not in ("finish", "load")
+                        ),
+                        active_phase,
+                    )
+                reliability.investigate(
+                    out, meta, nodes, db.container, marks, active_phase, exc
+                )
+            except Cancelled:
+                meta.update(status="cancelled")
+                raise
+            except Exception:
+                JOB.say(
+                    "Failure diagnostics incomplete. The original error is preserved."
+                )
         raise
     finally:
         if passwords:

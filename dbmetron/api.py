@@ -37,6 +37,7 @@ FILES = (
     "ycsb.log",
     "load.log",
     "warmup.log",
+    "failure.json",
 )
 
 
@@ -367,6 +368,10 @@ def create_app(root=DATA):
                 if execution["runs"] > 1 and b.get("confirm_series") != execution:
                     raise LabError(
                         "Confirm the exact sweep settings and number of fresh loads for this series."
+                    )
+                if t["load_recovery"] and b.get("confirm_recovery") is not True:
+                    raise LabError(
+                        "Confirm up to two fresh Load retries and removal of their incomplete benchmark data."
                     )
                 t["thread_mode"] = b.get("thread_mode", "automatic")
                 if t["thread_mode"] == "automatic":
