@@ -33,6 +33,8 @@ OPTIONS = {
     "install": {"kind", "confirm", "sudo_password", "network", "engine"},
     "save": {"kind", "confirm", "sudo_password", "changes", "revision"},
     "restart": {"kind", "confirm", "sudo_password"},
+    "space_scan": {"kind", "sudo_password"},
+    "space_clean": {"kind", "confirm", "sudo_password", "items"},
 }
 
 
@@ -80,7 +82,7 @@ def validate(action, args):
     if args.get("kind") not in ("native", "docker"):
         raise LabError("Choose Ubuntu or Docker.")
     if (
-        action not in ("settings", "config", "jmx_plan", "heap_read")
+        action not in ("settings", "config", "jmx_plan", "heap_read", "space_scan")
         and args.get("confirm") is not True
     ):
         raise LabError("Confirm the operation for this node.")
@@ -89,6 +91,15 @@ def validate(action, args):
             raise LabError("Invalid node option.")
     if "sudo_password" in args:
         access.password(args["sudo_password"])
+    if action == "space_clean":
+        items = args.get("items")
+        if (
+            not isinstance(items, list)
+            or not items
+            or not all(isinstance(i, str) and i in node_agent.SPACE for i in items)
+            or len(set(items)) != len(items)
+        ):
+            raise LabError("Select what to remove from this node.")
     if action in (
         "save",
         "apply",
@@ -179,6 +190,8 @@ def execute(node, mode, row, action, args):
                     if k in args
                 }
             )
+        if action in ("space_scan", "space_clean"):
+            params.update(live=args["live"], items=args.get("items"))
         if action == "save":
             params.update(changes=args["changes"], revision=args["revision"])
     elevated = bool(
@@ -213,6 +226,8 @@ def execute(node, mode, row, action, args):
                 "restart": 900,
                 "cold_check": 300,
                 "clear_snapshots": 900,
+                "space_scan": 600,
+                "space_clean": 1800,
             }.get(action, 90),
             sudo_password=secret,
             **({"payload": json.dumps(params) + "\n"} if secure_input else {}),

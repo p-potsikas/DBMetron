@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import access, environment, metrics
 from .adapters import cassandra_admin, cassandra_check
+from .adapters.cassandra_ip import live_tables
 from .remote import sh
 from .settings import LabError
 
@@ -412,9 +413,12 @@ class Provisioner:
             "jmx_restore",
             "heap_apply",
             "heap_restore",
+            "space_clean",
         ):
             del self.targets[key]
             self.plan = None
+        if action in ("space_scan", "space_clean"):
+            args.update(live_tables(node))
         result = cassandra_admin.execute(node, store.mode, row, action, args)
         if action in (
             "install",
@@ -426,6 +430,7 @@ class Provisioner:
             "jmx_restore",
             "heap_apply",
             "heap_restore",
+            "space_clean",
         ):
             row = inspect(node)
             self.register(store, node, row)

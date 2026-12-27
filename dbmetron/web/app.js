@@ -1103,6 +1103,7 @@ function nodeButtons(tr, row) {
     button("Restore configuration", "jmx_restore");
     if (!row.passed) button("Fix all", "fix");
 
+    button("Free up space", "space");
     button("Restart", "restart", "red");
   }
   // Cleaning uses CQL, so it does not depend on how Cassandra was detected over SSH.
@@ -1135,6 +1136,7 @@ function openNode(row, action) {
     install: "Install Cassandra",
     restart: "Restart Cassandra",
     clean: "Clean all data · All nodes",
+    space: "Free up space · This node",
   }[action];
   $("nodeTitle").textContent = title;
   $("nodeAddress").textContent = (row.hostname ? row.hostname + " · " : "") + row.ip;
@@ -1476,6 +1478,114 @@ function openNode(row, action) {
       lock(false);
     }
   }
+  async function reviewSpace() {
+    lock(true);
+    show("Looking for files that are no longer needed…");
+    submit.hidden = true;
+    try {
+      const found = await request("space_scan", { kind: row.kind });
+      const items = found.items.filter((i) => i.files || i.folders);
+      const size = (bytes) => (bytes >= 1e9 ? fmt(bytes / 1e9, 2) + " GB" : fmt(bytes / 1e6, 1) + " MB");
+      content.innerHTML =
+        "<p>Only this node is affected. Current keyspaces, settings, active logs and saved results stay. To delete the datasets themselves, use Clean data.</p>" +
+        '<div id="spaceItems"></div>' +
+        (found.items.some((i) => i.key === "data")
+          ? ""
+          : '<p class="warn">Cassandra does not answer, so old data files cannot be checked safely.</p>') +
+        (row.disk_total_bytes
+          ? '<p class="mut">Disk · ' +
+            size(row.disk_free_bytes) +
+            " free of " +
+            size(row.disk_total_bytes) +
+            "</p>"
+          : "");
+      sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
+      if (!items.length) {
+        sudo.parentElement.hidden = true;
+        return show("Nothing to remove on this node.");
+      }
+      const boxes = items.map((i) => {
+        const label = document.createElement("label"),
+          box = document.createElement("input");
+        label.className = "check";
+        box.type = "checkbox";
+        box.value = i.key;
+        // System files are outside Cassandra and DBMetron. Leave that choice to the user.
+        box.checked = !i.host;
+        label.append(
+          box,
+          i.label +
+            " · " +
+            size(i.bytes) +
+            " · " +
+            fmt(i.files, 0) +
+            (i.files === 1 ? " file" : " files") +
+            (i.host ? " · system" : ""),
+        );
+        $("spaceItems").append(label);
+        return box;
+      });
+      const chosen = () => items.filter((_, i) => boxes[i].checked);
+      const total = () => size(chosen().reduce((sum, i) => sum + i.bytes, 0));
+      primary("", async () => {
+        const picked = chosen();
+        if (!picked.length) return show("Select what to remove.", true);
+        const lines = picked.map((i) => i.label + " · " + size(i.bytes));
+        if (
+          !confirm(
+            "Permanently remove from " +
+              row.ip +
+              "?\n\n" +
+              lines.join("\n") +
+              "\n\nThis cannot be undone.",
+          )
+        )
+          return;
+        lock(true);
+        show("Removing files…");
+        try {
+          const result = await request("space_clean", {
+            kind: row.kind,
+            confirm: true,
+            items: picked.map((i) => i.key),
+          });
+          review.rows = review.rows.map((r) => (r.ip === row.ip ? result.row : r));
+          review.token = null;
+          showReview(review);
+          content.replaceChildren();
+          const now = result.row;
+          show(
+            "Freed " +
+              size(result.freed) +
+              "." +
+              (now.disk_total_bytes
+                ? " " + size(now.disk_free_bytes) + " free of " + size(now.disk_total_bytes) + "."
+                : "") +
+              (result.remaining ? " " + size(result.remaining) + " could not be removed." : ""),
+            result.remaining > 0,
+          );
+        } catch (e) {
+          show(e.message + " Run Check monitoring before retrying.", true);
+        } finally {
+          submit.hidden = sudo.parentElement.hidden = true;
+          cancel.textContent = "Close";
+          lock(false);
+        }
+      });
+      const update = () => (submit.textContent = "Free " + total());
+      for (const box of boxes) box.onchange = update;
+      update();
+      submit.className = "red";
+      show("Enter the sudo password again if this account needs one.");
+      if (sudo.parentElement.hidden) show("");
+    } catch (e) {
+      show("Enter the sudo password of this node to read its data and log folders. " + e.message, true);
+      sudo.parentElement.hidden = false;
+      primary("Check with sudo", reviewSpace);
+    } finally {
+      lock(false);
+    }
+  }
   async function reviewClean() {
     $("nodeAddress").textContent = cfg.cluster.name || "";
     lock(true);
@@ -1674,6 +1784,10 @@ function openNode(row, action) {
       primary("Install and check", fixDependencies);
     } else if (!row.python) show("Install Python 3 before reviewing the JMX settings.", true);
     else reviewJmx();
+    return;
+  }
+  if (action === "space") {
+    reviewSpace();
     return;
   }
   if (action === "clean") {
