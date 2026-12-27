@@ -2165,3 +2165,18 @@ svg[data-figure] {
 .nodeMenu button:not(:disabled):focus-visible {
   background: var(--soft);
 }
+.profileRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-top: 12px;
+}
+.profileRow label {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.profileRow select,
+.profileRow input {
+  width: 100%;
+}

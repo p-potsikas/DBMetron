@@ -710,6 +710,7 @@ function controls() {
     .forEach((x) => (x.disabled = held() || provisioning));
   for (const id of ["count", "wsel", "bulkIps", "bulkUser"]) $(id).disabled = held() || provisioning;
   $("experimentLock").disabled = held();
+  profileControls();
   $("start").disabled = off;
   $("stop").disabled = off || !active || job.state.stopped;
   $("nst").disabled = dirty || !active || provisioning;
@@ -2788,6 +2789,7 @@ function bindActions() {
     const runs = manual ? 0 : params.threads.length * 5;
     const warning = [
       ...spaceWarning(p.space),
+      ...(repeatNotice ? [repeatNotice] : []),
       mixDescription(data) + " · " + (data.access_order || data.distribution),
       executionSummary(p.execution, data, cold),
       data.strict_research
@@ -3375,7 +3377,7 @@ function historyItem(m) {
     '"><summary>' +
     runCells(m, state) +
     "</summary>";
-  html += '<p class="mut">' + esc(m.id) + "</p>";
+  html += '<p class="mut">' + esc(m.id) + "</p>" + againButton(m);
   if (m.elapsed_s != null && !m.kind) html += "<p>Elapsed time · " + durationText(m.elapsed_s) + "</p>";
   if (m.kind && m.connection_mode === "managed") {
     html += '<p class="mut">' + esc(m.nodes.map((n) => n.name + " · " + n.ip).join(" / ")) + "</p>";
@@ -3616,6 +3618,7 @@ async function selectEngine(key, requestedMode = mode) {
   setup();
   prepareForm();
   await tick();
+  await listProfiles();
   page();
 }
 async function init() {
@@ -3625,6 +3628,7 @@ async function init() {
   $("interval").textContent = "Sampling interval · " + catalog.interval + " s";
   $("pickerVersion").textContent = "v" + catalog.version;
   bindActions();
+  bindProfiles();
   let preference = "ip";
   try {
     preference = localStorage.getItem("dbmetron.mode") || "ip";
