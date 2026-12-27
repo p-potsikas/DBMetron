@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.19.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.20.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Bottleneck analysis](#performance-and-node-activity) · [Live JMX](#live-jmx-charts) · [Strict Research Mode](#strict-research-mode) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Dataset size sweep](#automatic-dataset-size-sweep) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.19.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.19.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.20.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.20.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.19.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.20.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.19.0_all.deb
+sudo apt install ./dbmetron-installer_0.20.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.19.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.20.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.19.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.20.0.
 
 ```bash
 bash install.sh
@@ -68,7 +68,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.18.0
+### Upgrade from v0.3.0 through v0.19.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -78,7 +78,7 @@ git pull --ff-only origin main &&
 bash install.sh
 ```
 
-Choose **Update installation** to activate the new controller. Verify the saved data path before continuing. A Git pull alone updates the checkout and leaves the installed version unchanged.
+Choose **Update installation** to activate the new controller. Verify the saved data path before continuing. A Git pull alone updates the checkout and leaves the installed version unchanged. The running version is shown next to the DBMetron name at the top of the dashboard.
 
 ### Start again, update or repair
 
@@ -128,7 +128,7 @@ The controller runs one job at a time. Standalone recordings and managed joins u
 | Node access | CQL, plus optional SSH | SSH with Docker access and CQL |
 | Resource measurements | Host CPU, RAM, and network with SSH | Host metrics and available cgroup v2 container metrics |
 | Cluster operations | Fixed topology | Start, stop, add, remove, and wipe |
-| Fresh data load | Removes confirmed, tracked datasets and creates a new `dbmetron_<id>` keyspace | Replaces the `ycsb` keyspace and attempts to clear its snapshots |
+| Fresh data load | Deletes all non-system keyspaces and snapshots after confirmation, then creates a new `dbmetron_<id>` keyspace | Deletes all non-system keyspaces and snapshots after confirmation, then creates `ycsb` |
 
 The modes keep separate configurations and share one run history. The [Docker lab](#docker-lab) instructions cover managed clusters and topology changes.
 
@@ -320,7 +320,7 @@ If your key has a passphrase, load it into an SSH agent available to the process
 ### Check and install monitoring dependencies
 
 1. In **Infrastructure → Connect by IP**, fill in the IPv4 address, **SSH / sudo username** and optional **SSH password** on **Node 1**. Open **SSH port and authentication** to change the port or select a named key such as `id_lab` under `~/.ssh`. Choose **Check node** to inspect only this IP. You can do this before saving a connection and even if Cassandra is absent.
-2. Use **Add node** for additional addresses. **Check monitoring** inspects all rows. In managed mode, add your hosts, fill in their Linux logins and optional passwords, select **Save**, then **Check monitoring**.
+2. Use **Add node** for additional addresses. **Check monitoring** inspects all rows. **Disk space** shows the free and total size of the filesystem that holds the Cassandra data on each node, or of the system disk if no Cassandra installation is found. In managed mode, add your hosts, fill in their Linux logins and optional passwords, select **Save**, then **Check monitoring**.
 3. Review the **Apache Cassandra** and **Monitoring** columns separately. The read-only check looks for Cassandra packages, common executable paths, the service, a running JVM and recognizable Docker containers. **Not detected** means no visible evidence was found. Custom installations or limited Docker permissions can hide a database. Only **Check and connect** checks cluster membership over CQL.
 4. **Review installation** lists eligible Ubuntu hosts and their missing packages. Select only the intended hosts. Enter a separate sudo password for each selected account if required, even if it matches the SSH password. Leave it empty for non-interactive sudo. Select **Install missing dependencies** and confirm the exact IPs and packages. Each plan expires after ten minutes, allows one attempt, and requires a fresh check if the host or package list changes.
 5. The controller checks the installed tools again and verifies live readings after installation. **Verify all metrics** takes two samples about one second apart on each node. Inspect the check marks for SSH, Python, iproute2, Java, probe tools, CPU, RAM, network, disk, Cassandra identity, JMX, JVM garbage collection, compactions and SSTables. **Available** describes a package check. **Verified** requires live readings for all groups. **Host only** means Cassandra was not detected.
@@ -433,14 +433,16 @@ Allow extra disk space for inserts. The initial dataset size excludes records ad
 
 Cassandra settings include replication factor, consistency (`ONE`, `QUORUM`, or `ALL`), and optional LZ4 compression. Each record contains ten 100-byte fields. Keys, metadata, replication, compaction, and compression affect actual disk usage.
 
-Every **Run experiment** starts with a clean benchmark dataset. The controller verifies cluster identity and requires confirmation before removing data. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset. Check the recorded keyspace in `run.json`.
+Every **Run experiment** first deletes all data in Cassandra to free disk space on every node. This includes keyspaces that DBMetron did not create. The confirmation lists every keyspace and marks those. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset, which the next run removes.
 
-- **IP mode** tracks benchmark keyspaces for the exact set of registered Cassandra host IDs. DBMetron recognizes successful legacy runs and the saved dataset, then records new table IDs in `datasets.json`. It checks schema and available identity information before removal. A matching name prefix alone never authorizes deletion.
-- **Managed Docker** reserves `ycsb` for the experiment. After confirming removal, DBMetron checks the schema, drops that keyspace if present and attempts to clear its snapshots.
+- **Removed:** every keyspace except Cassandra's own (`system` and names that start with `system_`), and all snapshots on every registered node. Roles and passwords in `system_auth` stay. The controller verifies the cluster identity first and never drops a keyspace that was not in the confirmed list.
+- **Every node is checked** before calibration or Load, in every run of a series. DBMetron waits until the node no longer lists the removed keyspaces, clears its snapshots with nodetool over SSH, and reads the snapshot list again. The outcome per node is in `clean_start` in `run.json` and under **Clean start** in Results. A node that still lists a removed keyspace stops the run. Data that remains, for example snapshots without SSH or a keyspace created after the confirmation, is reported. Strict Research Mode stops instead.
+- **Clean on request:** in **Infrastructure**, select **Clean data on all nodes** under **SSH monitoring setup**, or **Clean data** in a node's **Actions** after **Check monitoring**. Dropping a keyspace affects the whole cluster, so the action always covers all nodes. It lists the keyspaces and snapshots before you confirm. Saved results are not affected.
+- **Load retries** only remove the dataset of the failed attempt, after checking its table identity.
 - **Run calibration only** leaves the experiment dataset in place. Host recordings and node joins do not run calibration or reset the dataset.
 
 > [!WARNING]
-> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, untracked data, snapshots left by earlier versions and operating system caches may remain. A fresh dataset does not guarantee an empty disk or cold caches.
+> Use a dedicated test cluster. Every run deletes all data in it, permanently, even if the run fails later. Back up data you need before confirming. Empty table directories, commit logs and operating system caches can remain. A fresh dataset does not guarantee cold caches.
 
 ## Automatic thread calibration
 
@@ -483,7 +485,7 @@ Enabled by default in the dashboard. The regular five samples rank the candidate
 
 ### Disk space and Load recovery
 
-1. Use **Infrastructure → Verify all metrics** to inspect free space on the Cassandra data filesystem. The local JMX helper discovers the configured data directories on each node. A preflight before each reset compares the least available data filesystem per node with twice the logical volume multiplied by the replication factor and divided by node count. The estimate assumes even placement and reserves room for compaction. Snapshots, commit logs, index growth and placement skew may require more space.
+1. Use **Infrastructure → Verify all metrics** to inspect free space on the Cassandra data filesystem. The local JMX helper discovers the configured data directories on each node. After cleaning, a preflight compares the least available data filesystem per node with twice the logical volume multiplied by the replication factor and divided by node count. The estimate assumes even placement and reserves room for compaction. Snapshots, commit logs, index growth and placement skew may require more space.
 2. **Low** stops the attempt before the next write stage. **Watch** signals a larger possible calibration footprint. DBMetron accounts for accumulated trial writes, rechecks if the budget would be exceeded and checks again after calibration. **Unknown** appears when SSH, local JMX or filesystem access is unavailable. Strict mode stops on unknown capacity. Standard mode warns and permits CQL-only use.
 3. **Experiment → Start conditions → Automatic Load Recovery** is off by default. Enabling it authorizes up to two new attempts after partial YCSB insert failures. For example, a failed Load with 128 threads can retry at 64 and then 32. Each retry confirms dataset ownership and table identity, removes only the incomplete benchmark dataset, and loads from the beginning. No in-place resume or change to Benchmark threads is performed. A reduced count applies to that run only. The next run in the series starts again with the planned count, and may need its own retry. Series statistics exclude Load measurements taken with a reduced count. API clients must set both `load_recovery` and `confirm_recovery` to true.
 4. Each attempt keeps its own ID, logs, metrics and outcome. The next attempt records `test.retry_of`. Cancellation, Run failures, no confirmed inserts, changed ownership, known storage failures, out-of-memory events and non-timeout driver errors other than overload stop recovery. Strict mode disables it. Failed attempts are excluded from completed-run summaries.
@@ -624,7 +626,7 @@ For research comparisons, hold the controller location, dataset policy, workload
 Use this mode when DBMetron should create and manage Cassandra containers on dedicated hosts. **Skip the node setup script for an existing Cassandra deployment.**
 
 > [!WARNING]
-> The node installer grants Docker group membership, enables services, disables swap until reboot, and sets `vm.max_map_count=1048575`. Managed startup can replace a container named `cassbench`. A fresh benchmark load drops the `ycsb` keyspace and attempts to clear its snapshots. Wiping a node permanently deletes the contents of its `<data_dir>/cassbench` directory.
+> The node installer grants Docker group membership, enables services, disables swap until reboot, and sets `vm.max_map_count=1048575`. Managed startup can replace a container named `cassbench`. A benchmark run deletes all non-system keyspaces and all snapshots. Wiping a node permanently deletes the contents of its `<data_dir>/cassbench` directory.
 
 1. On each dedicated Ubuntu host, verify the intended storage mount. Copy `setup-node.sh` to that host and run it as the account that will manage Docker. Substitute your actual data directory for `/data`.
 

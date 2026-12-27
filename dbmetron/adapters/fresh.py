@@ -1,4 +1,4 @@
-"""Cassandra data reset scoped to the controller's recorded datasets."""
+"""Cassandra data reset. Removes every confirmed keyspace except Cassandra's own."""
 
 import re
 
@@ -7,6 +7,7 @@ from ..settings import LabError, read_json, write_json
 from .cassandra_ip import session, snapshot_option
 
 NAME = re.compile(r"dbmetron_[a-f0-9]{16}")
+KEYSPACE = re.compile(r"[A-Za-z0-9_]{1,222}")
 LEDGER = "datasets.json"
 
 
@@ -46,7 +47,15 @@ def preserve(store):
         write_json(path, tracked(store))
 
 
-def review(store):
+def removable(name):
+    """The cluster cannot run without its system keyspaces. Everything else is data."""
+    return bool(KEYSPACE.fullmatch(name)) and not re.match(
+        r"system(_|$)", name, re.IGNORECASE
+    )
+
+
+def owned(store):
+    """Datasets recorded by this controller. Needs no connection to the nodes."""
     nodes = [store.node(n) for n in store.state()["active"]]
     if store.mode == "managed":
         return dict(nodes=[n["ip"] for n in nodes], keyspaces=["ycsb"])
@@ -55,6 +64,37 @@ def review(store):
         k for k, v in tracked(store).items() if NAME.fullmatch(k) and v["hosts"] == ids
     )
     return dict(nodes=[n["ip"] for n in nodes], keyspaces=names)
+
+
+def review(store):
+    """Add every other keyspace that takes up space on the cluster."""
+    result = owned(store)
+    if not result["nodes"]:
+        return result
+    node = {"port": 9042, **store.node(store.state()["active"][0])}
+    with session(node) as conn:
+        live = {
+            r.keyspace_name
+            for r in conn.execute("SELECT keyspace_name FROM system_schema.keyspaces")
+            if removable(r.keyspace_name)
+        }
+    result["keyspaces"] = sorted(live | set(result["keyspaces"]))
+    return result
+
+
+def approved(store, reset):
+    """Check a confirmed selection. Every recorded dataset must be part of it."""
+    mine = owned(store)
+    if not isinstance(reset, dict) or set(reset) != {"nodes", "keyspaces"}:
+        return False
+    names = reset["keyspaces"]
+    return (
+        reset["nodes"] == mine["nodes"]
+        and isinstance(names, list)
+        and all(isinstance(n, str) and removable(n) for n in names)
+        and len(set(names)) == len(names)
+        and set(mine["keyspaces"]) <= set(names)
+    )
 
 
 def table_id(conn, name):
@@ -78,54 +118,31 @@ def remember(store, nodes, name):
     write_json(store.home / LEDGER, ledger)
 
 
-def verify(conn, name, expected):
-    """Check all objects before dropping a previously reviewed namespace."""
+def tables(conn, name):
+    """Return table names with their IDs, or None if the keyspace does not exist."""
     if not conn.execute(
         "SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name=%s",
         (name,),
     ).one():
-        return False
-    tables = list(
-        conn.execute(
+        return None
+    return {
+        r.table_name: str(r.id)
+        for r in conn.execute(
             "SELECT table_name,id FROM system_schema.tables WHERE keyspace_name=%s",
             (name,),
         )
-    )
-    if (
-        len(tables) != 1
-        or tables[0].table_name != "usertable"
-        or (expected and str(tables[0].id) != expected)
-    ):
-        raise LabError(
-            f"{name} has an unexpected table or identity. Review it manually."
-        )
-    columns = {
-        r.column_name
-        for r in conn.execute(
-            "SELECT column_name FROM system_schema.columns WHERE keyspace_name=%s AND table_name='usertable'",
-            (name,),
-        )
     }
-    if columns != {"y_id", *(f"field{i}" for i in range(10))}:
-        raise LabError(f"Unexpected columns in {name}. Review it manually.")
-    for kind in ("views", "types", "functions", "aggregates", "indexes"):
-        if conn.execute(
-            f"SELECT keyspace_name FROM system_schema.{kind} WHERE keyspace_name=%s LIMIT 1",
-            (name,),
-        ).one():
-            raise LabError(f"Unexpected {kind} in {name}. Review it manually.")
-    return True
 
 
-def reset(store, nodes, approved, retry_id=None):
-    if approved != review(store):
+def reset(store, nodes, selection, retry_id=None):
+    if not approved(store, selection):
         raise LabError("The dataset selection changed. Review the experiment again.")
     managed = store.mode == "managed"
     ledger = {} if managed else tracked(store)
     node = {"port": 9042, **nodes[0]}
     with session(node) as conn:
-        current = []
-        for name in approved["keyspaces"]:
+        current = {}
+        for name in selection["keyspaces"]:
             JOB.checkpoint()
             if (
                 retry_id
@@ -133,26 +150,27 @@ def reset(store, nodes, approved, retry_id=None):
                 and ledger.get(name, {}).get("table_id") != retry_id
             ):
                 raise LabError("The failed Load no longer owns this table.")
-            if verify(conn, name, retry_id or ledger.get(name, {}).get("table_id")):
-                current.append(name)
+            found = tables(conn, name)
+            if retry_id and found is not None and found != {"usertable": retry_id}:
+                raise LabError(
+                    f"{name} has an unexpected table or identity. Review it manually."
+                )
+            if found is not None:
+                current[name] = found
         JOB.checkpoint()
         store.update(dataset=None)
         clean = bool(current) and snapshot_option(conn)
-        if current and not clean:
-            JOB.say(
-                "This Cassandra version keeps snapshots of dropped tables. Clear them with nodetool to free disk space."
-            )
-        for name in current:
+        for name, found in current.items():
             JOB.checkpoint()
-            JOB.say("Removing previous benchmark data • " + name)
-            if clean:
+            JOB.say("Removing keyspace • " + name)
+            for table in found if clean else ():
                 conn.execute(
-                    f"ALTER TABLE {name}.usertable WITH allow_auto_snapshot = false",
+                    f'ALTER TABLE "{name}"."{table}" WITH allow_auto_snapshot = false',
                     timeout=120,
                 )
-            conn.execute(f"DROP KEYSPACE {name}", timeout=120)
+            conn.execute(f'DROP KEYSPACE "{name}"', timeout=120)
         if not managed:
-            for name in approved["keyspaces"]:
+            for name in selection["keyspaces"]:
                 ledger.pop(name, None)
             write_json(store.home / LEDGER, ledger)
-    return current
+    return list(current)

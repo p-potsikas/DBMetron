@@ -186,7 +186,8 @@ def execute(node, mode, row, action, args):
         or args.get("elevated")
         or (
             kind == "native"
-            and action not in ("settings", "config", "jmx_plan", "heap_read")
+            and action
+            not in ("settings", "config", "jmx_plan", "heap_read", "clear_snapshots")
         )
         or (kind == "docker" and (row.get("docker_root") or args.get("engine")))
     )
@@ -207,9 +208,12 @@ def execute(node, mode, row, action, args):
         text = sh(
             node,
             command,
-            timeout={"install": 2100, "restart": 900, "cold_check": 300}.get(
-                action, 90
-            ),
+            timeout={
+                "install": 2100,
+                "restart": 900,
+                "cold_check": 300,
+                "clear_snapshots": 900,
+            }.get(action, 90),
             sudo_password=secret,
             **({"payload": json.dumps(params) + "\n"} if secure_input else {}),
         )

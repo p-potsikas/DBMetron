@@ -76,7 +76,7 @@ class ResearchTests(unittest.TestCase):
         with (
             patch.object(experiment, "JOB", self.job),
             patch.object(experiment, "run_one", run_one),
-            patch.object(experiment.fresh, "review", review),
+            patch.object(experiment.fresh, "owned", review),
         ):
             experiment.run(SimpleNamespace(mode="ip"), self.test, passwords)
         self.assertFalse(passwords)
@@ -93,7 +93,7 @@ class ResearchTests(unittest.TestCase):
             patch.object(experiment, "run_one") as run_one,
             patch.object(
                 experiment.fresh,
-                "review",
+                "owned",
                 return_value=dict(nodes=[], keyspaces=["other"]),
             ),
         ):

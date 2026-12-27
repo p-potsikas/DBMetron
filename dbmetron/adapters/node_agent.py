@@ -779,34 +779,46 @@ def install_docker(address, allow_engine):
             file.write(ident + "\n")
 
 
-def admin_tool(ident, command):
+def admin_tool(ident, *command, timeout=20):
     if ident:
-        return docker("exec", ident, "nodetool", command, timeout=20)
+        return docker("exec", ident, "nodetool", *command, timeout=timeout)
     if (HOME / "bin/nodetool").is_file():
         java = next(Path("/usr/lib/jvm").glob("java-17-openjdk-*/bin/java"))
+        user = ("/usr/sbin/runuser", "-u", "dbmetron-cass", "--")
         return run(
-            "/usr/sbin/runuser",
-            "-u",
-            "dbmetron-cass",
-            "--",
+            *(user if os.geteuid() == 0 else ()),
             "/usr/bin/env",
             "JAVA_HOME=" + str(java.parents[1]),
             "CASSANDRA_CONF=/etc/cassandra",
             "CASSANDRA_LOG_DIR=/var/log/cassandra",
             str(HOME / "bin/nodetool"),
-            command,
-            timeout=20,
+            *command,
+            timeout=timeout,
         )
-    return run("/usr/bin/nodetool", command, timeout=20)
+    for path in ("/usr/bin/nodetool", "/opt/cassandra/bin/nodetool"):
+        if Path(path).is_file():
+            return run(path, *command, timeout=timeout)
+    raise Refused("nodetool was not found on this node.")
 
 
-def check_identity(ident, expected):
+def clear_snapshots(ident, name, params):
+    """Remove all snapshots on this node, including those of dropped tables."""
+    check_host(ident, params["expected_host_id"])
+    admin_tool(ident, "clearsnapshot", "--all", timeout=600)
+    return dict(target=name)
+
+
+def check_host(ident, expected):
     info = admin_tool(ident, "info").decode()
     match = re.search(r"(?m)^ID\s*:\s*([0-9a-fA-F-]+)", info)
     require(
         match and match[1].lower() == expected,
         "The SSH deployment does not match the CQL host ID.",
     )
+
+
+def check_identity(ident, expected):
+    check_host(ident, expected)
     if not ident:
         run("/usr/bin/systemctl", "is-active", "--quiet", "cassandra.service")
 
@@ -862,6 +874,8 @@ def main(params):
             return configuration(ident, name, params)
         if action in ("save", "settings"):
             return settings(ident, name, params)
+        if action == "clear_snapshots":
+            return clear_snapshots(ident, name, params)
         if params.get("expected_host_id"):
             check_identity(ident, params["expected_host_id"])
             if action == "cold_check":

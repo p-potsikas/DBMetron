@@ -680,7 +680,7 @@ async function preview() {
               " benchmark threads. "
             : "A fresh load follows automatic calibration. ") +
           p.reset.keyspaces.length +
-          " prior benchmark keyspace(s) selected for reset."
+          " recorded benchmark keyspace(s) to remove. All other data in Cassandra is listed and removed too when you run."
         : p.load
           ? mode === "ip"
             ? "DBMetron will create a separate " +
@@ -802,6 +802,8 @@ function controls() {
         ? "Save your hosts before checking them."
         : "Blank SSH port and key fields use OpenSSH defaults. Named keys must be filenames such as id_ed25519 in ~/.ssh."
       : "Check monitoring before saving a connection. Confirm new SSH fingerprints with the node administrator.";
+  for (const el of [$("cleanHosts"), ...document.querySelectorAll(".cleanData")])
+    el.disabled = !cleanable();
   $("inspectHosts").disabled = $("verifyHosts").disabled =
     held() || connecting || provisioning || (mode === "managed" && (dirty || !saved));
   $("packageList")
@@ -880,13 +882,24 @@ function showReview(result) {
   $("healthSummary").textContent =
     ready + " / " + rows.length + " available · " + verified + " fully verified";
   $("healthRows").innerHTML = table(
-    ["Host", "SSH", schema.label, "Actions", "Monitoring", "Runtime", "Live metrics", "Details"],
+    [
+      "Host",
+      "SSH",
+      schema.label,
+      "Actions",
+      "Disk space",
+      "Monitoring",
+      "Runtime",
+      "Live metrics",
+      "Details",
+    ],
     rows.map((r) => {
       const sample = r.sample;
       return [
         r.name === r.ip ? r.ip : r.name + " · " + r.ip,
         r.ssh ? "Connected" : "Failed",
         r.database,
+        "",
         "",
         r.status === "Verified" && !r.passed ? "Host only" : r.status,
         r.ssh
@@ -908,10 +921,7 @@ function showReview(result) {
             fmt(sample.rx_mbps) +
             " / TX " +
             fmt(sample.tx_mbps) +
-            " Mbit/s" +
-            (r.data_free_bytes == null
-              ? ""
-              : " · Data volume free " + fmt(r.data_free_bytes / 1e9, 2) + " GB")
+            " Mbit/s"
           : r.detail ||
             (r.missing.length ? r.missing.join(", ") : "Use Verify all metrics to test live readings."),
       ];
@@ -920,10 +930,11 @@ function showReview(result) {
   $("healthRows")
     .querySelectorAll("tbody tr")
     .forEach((tr, i) => {
-      const cell = tr.cells[4];
+      const cell = tr.cells[5];
       tr.cells[2].className = rows[i].database.startsWith("Running") ? "ok" : "warn";
       cell.className = ["Available", "Verified"].includes(rows[i].status) ? "ok" : "warn";
-      tr.cells[5].className = tr.cells[7].className = "wraptext";
+      tr.cells[6].className = tr.cells[8].className = "wraptext";
+      diskSpace(tr.cells[4], rows[i]);
       const host = rows[i];
       if (host.checks) {
         const list = document.createElement("div");
@@ -934,12 +945,12 @@ function showReview(result) {
           item.textContent = (ok ? "✓ " : "× ") + name;
           list.append(item);
         }
-        tr.cells[6].append(list);
+        tr.cells[7].append(list);
       }
-      if (host.sample && host.detail) tr.cells[7].append(" · " + host.detail);
+      if (host.sample && host.detail) tr.cells[8].append(" · " + host.detail);
       if (host.version) tr.cells[2].append(" · " + host.version);
       if (host.kind === "docker" && (!host.java_ok || !host.coreutils))
-        tr.cells[7].append(" · Check Docker access and Java 17+, base64 and mktemp in the container.");
+        tr.cells[8].append(" · Check Docker access and Java 17+, base64 and mktemp in the container.");
       nodeButtons(tr, rows[i]);
     });
   $("review").hidden = !result.token;
@@ -1039,6 +1050,36 @@ async function provision(action, connection) {
     controls();
   }
 }
+function cleanable() {
+  return (
+    engine === "cassandra" &&
+    !dirty &&
+    !held() &&
+    !connecting &&
+    !provisioning &&
+    job.state.active.length > 0 &&
+    !job.state.stopped
+  );
+}
+function diskSpace(cell, row) {
+  if (!row.disk_total_bytes) {
+    cell.textContent = "—";
+    return;
+  }
+  const free = row.disk_free_bytes,
+    total = row.disk_total_bytes,
+    share = (100 * free) / total;
+  const main = document.createElement("strong"),
+    note = document.createElement("small");
+  main.textContent = fmt(free / 1e9, 1) + " GB free";
+  note.textContent = "of " + fmt(total / 1e9, 1) + " GB total · " + fmt(share, 0) + "% free";
+  cell.className = "diskSpace" + (share < 15 ? " warn" : "");
+  cell.title =
+    row.disk_path === "/"
+      ? "System disk. The Cassandra data directory was not found."
+      : "Cassandra data · " + row.disk_path;
+  cell.append(main, note);
+}
 function nodeButtons(tr, row) {
   if (!row.node_token) return;
   const group = document.createElement("div");
@@ -1064,7 +1105,14 @@ function nodeButtons(tr, row) {
 
     button("Restart", "restart", "red");
   }
+  // Cleaning uses CQL, so it does not depend on how Cassandra was detected over SSH.
+  if (engine === "cassandra") button("Clean data", "clean", "red cleanData");
   tr.cells[3].append(group);
+}
+function keyspaceLabel(name) {
+  const own =
+    /^dbmetron_(tune_[a-f0-9]{20}|[a-f0-9]{16})$/.test(name) || (mode === "managed" && name === "ycsb");
+  return own ? name : name + " (not created by DBMetron)";
 }
 function openNode(row, action) {
   if (provisioning || busy) return;
@@ -1086,6 +1134,7 @@ function openNode(row, action) {
     settings: "Cassandra settings",
     install: "Install Cassandra",
     restart: "Restart Cassandra",
+    clean: "Clean all data · All nodes",
   }[action];
   $("nodeTitle").textContent = title;
   $("nodeAddress").textContent = (row.hostname ? row.hostname + " · " : "") + row.ip;
@@ -1427,6 +1476,66 @@ function openNode(row, action) {
       lock(false);
     }
   }
+  async function reviewClean() {
+    $("nodeAddress").textContent = cfg.cluster.name || "";
+    lock(true);
+    show("Checking every node for data left by earlier tests…");
+    try {
+      if (mode === "ip" && (dirty || !cfg.profile)) throw Error("Select Check and connect first.");
+      const found = await api("clean/review", { profile: cfg.profile });
+      const names = found.reset.keyspaces;
+      const old = found.nodes.some((n) => n.snapshots !== 0);
+      content.innerHTML =
+        "<p>This frees disk space on every node of the cluster. It removes all keyspaces and all snapshots, including data that DBMetron did not create. Cassandra system keyspaces, users and settings stay. Saved results stay on this controller.</p>" +
+        "<h3>Keyspaces to remove</h3>" +
+        (names.length
+          ? '<ul class="cleanList">' +
+            names.map((n) => "<li>" + esc(keyspaceLabel(n)) + "</li>").join("") +
+            "</ul>"
+          : "<p>None.</p>") +
+        table(
+          ["Node", "Snapshots"],
+          found.nodes.map((n) => [
+            n.ip,
+            n.snapshots == null
+              ? "Not reported by this Cassandra version"
+              : n.snapshots
+                ? fmt(n.snapshot_bytes / 1e6, 1) + " MB · " + n.snapshots + " keyspace(s)"
+                : "None",
+          ]),
+        );
+      if (!names.length && !old) return show("Every node is already clean.");
+      if (old && !found.ssh)
+        show("Snapshots can only be removed over SSH. Enable SSH monitoring and reconnect.", true);
+      else show("This cannot be undone.");
+      primary("Clean all nodes", async () => {
+        if (
+          !confirm(
+            "Permanently delete ALL data in Cassandra on " +
+              found.reset.nodes.join(", ") +
+              "?\n\n" +
+              names.map(keyspaceLabel).join("\n"),
+          )
+        )
+          return;
+        lock(true);
+        try {
+          await start("clean", { profile: cfg.profile, confirm: found.reset });
+          lock(false);
+          dialog.close();
+        } catch (e) {
+          lock(false);
+          submit.hidden = true;
+          show(e.message, true);
+        }
+      });
+      submit.className = "red";
+    } catch (e) {
+      show(e.message, true);
+    } finally {
+      lock(false);
+    }
+  }
   async function fixDependencies() {
     if (!review?.token || !row.installable)
       return show(
@@ -1565,6 +1674,10 @@ function openNode(row, action) {
       primary("Install and check", fixDependencies);
     } else if (!row.python) show("Install Python 3 before reviewing the JMX settings.", true);
     else reviewJmx();
+    return;
+  }
+  if (action === "clean") {
+    reviewClean();
     return;
   }
   if (action === "info" || action === "settings") {
@@ -2202,6 +2315,7 @@ function bindActions() {
   };
   bind("appendIps", appendIps);
   bind("connect", connect);
+  $("cleanHosts").onclick = () => openNode({ ip: "" }, "clean");
   bind("inspectHosts", () => provision("check"));
   bind("verifyHosts", () => provision("verify"));
   bind("installHosts", () => provision("install"));
@@ -2352,7 +2466,7 @@ function bindActions() {
     )
       return;
     const data = test(),
-      p = await api("plan", data);
+      p = await api("plan", { ...data, discover: true });
     if (!p.reset) {
       if (p.load && !confirm(schema.load_warning + "?")) return;
       return start("test", { ...data, confirm_load: p.load });
@@ -2389,10 +2503,10 @@ function bindActions() {
           data.threads +
           ").",
       reset.keyspaces.length
-        ? "Permanently remove previous benchmark keyspaces if present · " +
-          reset.keyspaces.join(", ") +
-          (mode === "managed" ? " and clear ycsb snapshots." : ".")
-        : "No previous benchmark keyspaces are registered.",
+        ? "PERMANENTLY DELETE ALL DATA in Cassandra to free disk space · " +
+          reset.keyspaces.map(keyspaceLabel).join(", ") +
+          ". All snapshots on every node are deleted too."
+        : "No data was found in Cassandra. All snapshots on every node are deleted.",
       manual
         ? "Load " + data.gb + " GB of fresh data."
         : "Up to " +
@@ -2787,6 +2901,25 @@ function reliabilityReport(m) {
       "</p>";
   if (m.measurement?.thread_counts?.locked)
     html += '<p class="mut">Strict Research Mode · Thread counts locked</p>';
+  if (m.clean_start?.length) {
+    const issue = m.clean_start.some((r) => !r.clean);
+    html +=
+      "<details" +
+      (issue ? " open" : "") +
+      "><summary>Clean start · " +
+      (issue ? "Some data remained" : "Every node clean") +
+      "</summary>" +
+      table(
+        ["Node", "Status", "Snapshots cleared (MB)", "Details"],
+        m.clean_start.map((r) => [
+          r.ip,
+          r.clean ? "Clean" : "Not fully clean",
+          fmt(r.cleared_bytes / 1e6, 1),
+          r.detail || "—",
+        ]),
+      ) +
+      "</details>";
+  }
   if (m.disk_preflight?.length) {
     const issue = m.disk_preflight.some((r) => r.status !== "OK");
     html +=

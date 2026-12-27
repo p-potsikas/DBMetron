@@ -49,10 +49,11 @@ class Volume(unittest.TestCase):
             (self.test["gb"], self.test["operation_count"], self.test["warmup"]),
             (5, 10000000, 0),
         )
-        self.test.update(reset={}, thread_mode="manual")
+        reset = dict(nodes=["192.0.2.1"], keyspaces=["ycsb"])
+        self.test.update(reset=reset, thread_mode="manual")
         with (
             patch.object(experiment, "JOB", Job()),
-            patch.object(experiment.fresh, "review", return_value={}),
+            patch.object(experiment.fresh, "owned", return_value=reset),
             patch.object(experiment, "run_one") as trial,
         ):
             experiment.run(SimpleNamespace(mode="managed"), self.test)

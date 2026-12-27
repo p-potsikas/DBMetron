@@ -78,7 +78,13 @@ def check(store, nodes, meta, out, stage="preflight", report=None):
         )
     keyspace = (
         "system"
-        if stage in ("preflight", "after calibration", "calibration capacity")
+        if stage
+        in (
+            "preflight",
+            "after cleaning",
+            "after calibration",
+            "calibration capacity",
+        )
         else meta["test"].get("keyspace") or "ycsb"
     )
 

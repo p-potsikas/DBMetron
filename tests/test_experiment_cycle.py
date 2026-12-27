@@ -60,7 +60,7 @@ class AdaptiveCalibration(unittest.TestCase):
                 compression=False,
                 target=350,
                 action="none",
-                reset={},
+                reset=dict(nodes=[], keyspaces=[]),
                 calibration=opts,
             )
             parent = dict(id="cycle", test=t)
@@ -82,6 +82,7 @@ class AdaptiveCalibration(unittest.TestCase):
                 patch.object(calibration.ycsb, "preflight"),
                 patch.object(calibration.IP_ADAPTERS["cassandra"], "preflight"),
                 patch.object(fresh, "reset", return_value=[]),
+                patch.object(experiment.cleanup, "sweep", return_value=[]),
                 patch.object(experiment, "write_json", wraps=write_json),
             ):
                 experiment.autotune(store, t, [node], parent, out)
@@ -129,12 +130,12 @@ class CleanStart(unittest.TestCase):
                     "system": dict(hosts=["abc"]),
                 },
             )
-            review = fresh.review(store)
+            review = fresh.owned(store)
             self.assertEqual(review["keyspaces"], [mine])
             conn = Mock()
             with (
                 patch.object(fresh, "session", return_value=nullcontext(conn)),
-                patch.object(fresh, "verify", return_value=True),
+                patch.object(fresh, "tables", return_value={"usertable": "id"}),
             ):
                 with self.assertRaises(LabError):
                     fresh.reset(store, [node], dict(review, keyspaces=[other]))
@@ -144,19 +145,26 @@ class CleanStart(unittest.TestCase):
                 self.assertEqual(
                     [c.args[0] for c in conn.execute.call_args_list[-2:]],
                     [
-                        f"ALTER TABLE {mine}.usertable WITH allow_auto_snapshot = false",
-                        "DROP KEYSPACE " + mine,
+                        f'ALTER TABLE "{mine}"."usertable" WITH allow_auto_snapshot = false',
+                        f'DROP KEYSPACE "{mine}"',
                     ],
                 )
-                self.assertEqual(fresh.review(store)["keyspaces"], [])
+                self.assertEqual(fresh.owned(store)["keyspaces"], [])
 
-    def test_table_replacement_and_additional_tables_block_drop(self):
-        conn = Mock()
-        row = SimpleNamespace(table_name="usertable", id="new")
-        for tables, expected in [([row], "old"), ([row, row], "new")]:
-            conn.execute.side_effect = [Mock(), tables]
-            with self.assertRaises(LabError):
-                fresh.verify(conn, "ycsb", expected)
+    def test_replaced_table_blocks_a_load_retry(self):
+        store = Mock(mode="managed")
+        store.state.return_value = dict(active=["first"])
+        store.node.return_value = dict(ip="192.0.2.1")
+        selection = dict(nodes=["192.0.2.1"], keyspaces=["ycsb"])
+        for found in ({"usertable": "new"}, {"usertable": "old", "extra": "x"}):
+            conn = Mock()
+            with (
+                patch.object(fresh, "session", return_value=nullcontext(conn)),
+                patch.object(fresh, "tables", return_value=found),
+                self.assertRaisesRegex(LabError, "identity"),
+            ):
+                fresh.reset(store, [dict(ip="192.0.2.1")], selection, retry_id="old")
+            conn.execute.assert_not_called()
 
     def test_mismatch_refuses_restart(self):
         with (

@@ -11,6 +11,7 @@ from . import (
     __version__,
     access,
     calibration,
+    cleanup,
     cluster,
     cold,
     diagnostics,
@@ -316,6 +317,32 @@ def create_app(root=DATA):
                 abort(404)
         return jsonify(ok=True)
 
+    @app.post("/api/clean/review")
+    def clean_review():
+        s = current()
+        nodes = cleanup.targets(s, body().get("profile"))
+        if JOB.busy():
+            raise LabError("Wait for the current job to finish.")
+        return jsonify(cleanup.review(s, nodes))
+
+    @app.post("/api/clean")
+    def clean():
+        s = current()
+        data = body()
+        with JOB.lock:
+            nodes = cleanup.targets(s, data.get("profile"))
+            if not fresh.approved(s, data.get("confirm")):
+                raise LabError("Review and confirm the exact nodes and keyspaces.")
+            JOB.start(
+                s.job_key,
+                "Clean all data",
+                cleanup.run,
+                s,
+                nodes,
+                data["confirm"],
+            )
+        return jsonify(ok=True)
+
     @app.post("/api/record")
     def record():
         s = current()
@@ -337,7 +364,9 @@ def create_app(root=DATA):
                 **experiment.plan(
                     s, dict(t, gb=max(t.get("dataset_sizes", [t["gb"]])))
                 ),
-                reset=fresh.review(s),
+                reset=fresh.review(s)
+                if data.get("discover") is True
+                else fresh.owned(s),
                 execution=execution,
             )
         return jsonify(experiment.plan(s, s.test(data)))
@@ -389,7 +418,7 @@ def create_app(root=DATA):
                         raise LabError("Specify both manual thread counts.")
                 else:
                     raise LabError("Choose automatic or manual threads.")
-                if b.get("confirm_reset") != fresh.review(s):
+                if not fresh.approved(s, b.get("confirm_reset")):
                     raise LabError(
                         "Review and confirm the exact nodes and keyspaces to reset."
                     )

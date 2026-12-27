@@ -42,6 +42,26 @@ elif [ "$native" != unknown ]; then
 fi
 """
 )
+# Report each filesystem once, even if several data directories share it.
+DISK = r"""
+df_sum() { awk 'NR>1 && !seen[$1 $6]++ {total+=$2; free+=$4} END {if (total) print "disk_total_kib=" total "\ndisk_free_kib=" free}'; }
+disk=
+if [ "$docker_state" = running ] && [ -n "$runtime_id" ]; then
+  disk=$(docker --host=unix:///var/run/docker.sock exec "$runtime_id" df -Pk /var/lib/cassandra 2>/dev/null | df_sum)
+  [ -z "$disk" ] || echo disk_path=/var/lib/cassandra
+elif [ "$native" != unknown ]; then
+  dirs=$(awk '/^data_file_directories:/ {on=1; next} on && /^[ \t]*-/ {sub(/^[ \t]*-[ \t]*/, ""); gsub(/["\047]/, ""); print $1; next} on && /^[^ \t#]/ {on=0}' /etc/cassandra/cassandra.yaml 2>/dev/null | grep '^/')
+  [ -n "$dirs" ] || dirs=/var/lib/cassandra
+  # Paths come from the node's own file. Pass them to df as plain arguments.
+  disk=$(printf '%s\n' "$dirs" | while IFS= read -r d; do df -Pk -- "$d" 2>/dev/null; done | awk 'NR==1 || !/^Filesystem/' | df_sum)
+  [ -z "$disk" ] || printf 'disk_path=%s\n' "$(printf '%s\n' "$dirs" | tr '\n' ' ')"
+fi
+if [ -z "$disk" ]; then
+  disk=$(df -Pk / 2>/dev/null | df_sum)
+  echo disk_path=/
+fi
+printf '%s\n' "$disk"
+"""
 TTL = 600
 # POSIX shell keeps diagnosis available on minimal Ubuntu installations.
 HOST_CHECK = r"""
@@ -63,7 +83,7 @@ def command(engine):
     probe = CHECKS.get(engine)
     return (
         HOST_CHECK
-        + (probe.CHECK + RUNTIME if probe else "")
+        + (probe.CHECK + RUNTIME + DISK if probe else "")
         + "\necho check=complete\n"
     )
 
@@ -124,6 +144,13 @@ def inspect(node, engine="cassandra"):
         docker_root=values.get("docker_root") == "yes",
         distro=values.get("distro"),
     )
+    total, free = values.get("disk_total_kib", ""), values.get("disk_free_kib", "")
+    if total.isdigit() and free.isdigit():
+        row.update(
+            disk_total_bytes=int(total) * 1024,
+            disk_free_bytes=int(free) * 1024,
+            disk_path=values.get("disk_path", "").strip() or None,
+        )
     if engine == "cassandra" and values.get("kernel") == "Linux":
         if values.get("cassandra_docker") in ("running", "stopped", "managed"):
             row["kind"] = "docker"
