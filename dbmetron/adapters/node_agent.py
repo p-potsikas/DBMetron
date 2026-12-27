@@ -808,6 +808,179 @@ def clear_snapshots(ident, name, params):
     return dict(target=name)
 
 
+# What each item covers. Files that Cassandra or the operating system still needs never match.
+SPACE = {
+    "data": "Snapshots and files of dropped tables",
+    "logs": "Rotated Cassandra logs",
+    "dumps": "Heap dumps and JVM crash reports",
+    "probe": "Temporary DBMetron files",
+    "packages": "Downloaded APT packages",
+    "journal": "System journal older than 7 days",
+}
+HOST_ITEMS = ("packages", "journal")
+QUIET = 'find "$@" 2>/dev/null || true'
+
+
+def find(ident, folders, *tests):
+    """List regular matches with their size. Never follow links or cross filesystems."""
+    if not folders:
+        return []
+    command = ("sh", "-c", QUIET, "find", *folders, "-xdev", *tests)
+    command += ("-printf", "%s\\t%p\\0")
+    if ident:
+        output = docker("exec", "--user", "0", ident, *command, timeout=120)
+    else:
+        output = run(*command, timeout=120)
+    rows = [row.split("\t", 1) for row in output.decode(errors="replace").split("\0")]
+    return [(int(row[0]), row[1]) for row in rows if len(row) == 2]
+
+
+def remove(ident, paths):
+    for start in range(0, len(paths), 200):
+        command = ("rm", "-rf", "--", *paths[start : start + 200])
+        if ident:
+            docker("exec", "--user", "0", ident, *command, timeout=600)
+        else:
+            run(*command, timeout=600)
+
+
+def data_folders(ident):
+    text = read_config(ident).decode()
+    block = re.search(
+        r"(?m)^data_file_directories:[ \t]*\n((?:[ \t]*(?:-|#).*\n?|[ \t]*\n)+)", text
+    )
+    found = (
+        re.findall(
+            r"(?m)^[ \t]*-[ \t]*[\"']?(/[^\"'#\n]*?)[\"']?[ \t]*(?:#.*)?$", block[1]
+        )
+        if block
+        else []
+    )
+    return [path.rstrip("/") for path in found if path.strip("/")] or [
+        "/var/lib/cassandra/data"
+    ]
+
+
+def dropped_tables(ident, folders, live):
+    """Table folders end with the table ID. Compare it with the IDs in the live schema."""
+    found = []
+    for folder in folders:
+        tests = ("-mindepth", "2", "-maxdepth", "2", "-type", "d", "-mmin", "+10")
+        for _, path in find(ident, [folder], *tests):
+            match = re.fullmatch(re.escape(folder) + r"/(\w+)/\w+-([0-9a-f]{32})", path)
+            if (
+                match
+                and not re.match(r"system(_|$)", match[1], re.I)
+                and match[2] not in live
+            ):
+                found.append(path)
+    return found
+
+
+def space_items(ident, live):
+    """Return the size and the paths of everything that can be removed from this node."""
+    folders = data_folders(ident)
+    logs = ["/var/log/cassandra", *(["/opt/cassandra/logs"] if ident else [])]
+    homes = ["/var/lib/cassandra", "/opt/cassandra", str(HOME), *logs]
+    flat = ("-maxdepth", "1", "-type", "f")
+    items = {}
+    if live is not None:
+        dropped = dropped_tables(ident, folders, set(live))
+        files = find(ident, dropped, "-type", "f", "-links", "1")
+        # A snapshot shares its files with the live table until compaction replaces them.
+        files += [
+            row
+            for row in find(
+                ident, folders, "-path", "*/snapshots/*", "-type", "f", "-links", "1"
+            )
+            if not row[1].startswith(tuple(path + "/" for path in dropped))
+        ]
+        items["data"] = (files, dropped)
+    names = ("system.log.*", "debug.log.*", "gc.log.*")
+    items["logs"] = find(
+        ident, logs, *flat, "(", *either(names), ")", "!", "-name", "*.current"
+    )
+    names = ("java_pid*.hprof", "cassandra-*-pid*.hprof", "hs_err_pid*.log")
+    items["dumps"] = find(ident, homes, *flat, "-mmin", "+10", "(", *either(names), ")")
+    items["probe"] = find(
+        ident,
+        ["/tmp"],
+        "-maxdepth",
+        "3",
+        "-path",
+        "/tmp/tmp.*/dbmetron/NodeStats.class",
+        "-mmin",
+        "+1440",
+    )
+    if os.geteuid() == 0:
+        items["packages"] = find(
+            "", ["/var/cache/apt/archives"], *flat, "-name", "*.deb"
+        )
+        items["journal"] = find(
+            "", ["/var/log/journal"], "-type", "f", "-name", "*@*", "-mtime", "+7"
+        )
+    result = {}
+    for key, value in items.items():
+        files, paths = value if key == "data" else (value, [p for _, p in value])
+        if key == "probe":
+            paths = [
+                p.rsplit("/", 2)[0]
+                for p in paths
+                if re.fullmatch(r"/tmp/tmp\.\w+/dbmetron/NodeStats\.class", p)
+            ]
+        result[key] = dict(
+            bytes=sum(size for size, _ in files), files=len(files), paths=paths
+        )
+    return result
+
+
+def either(names):
+    return [part for name in names for part in ("-o", "-name", name)][1:]
+
+
+def free_space(ident, name, params):
+    live = params.get("live")
+    if live is not None:
+        check_host(ident, params["expected_host_id"])
+    before = space_items(ident, live)
+    if params["action"] == "space_scan":
+        return dict(
+            target=name,
+            items=[
+                dict(
+                    key=key,
+                    label=SPACE[key],
+                    bytes=item["bytes"],
+                    files=item["files"],
+                    folders=len(item["paths"]) if key == "data" else 0,
+                    host=key in HOST_ITEMS,
+                )
+                for key, item in before.items()
+            ],
+        )
+    chosen = params["items"]
+    require(
+        not set(chosen) - set(before),
+        "An item is no longer available. Check this node again.",
+    )
+    for key in chosen:
+        if key == "data":
+            admin_tool(ident, "clearsnapshot", "--all", timeout=600)
+        elif key == "packages":
+            run("/usr/bin/apt-get", "clean", timeout=120)
+            continue
+        elif key == "journal":
+            run("/usr/bin/journalctl", "--vacuum-time=7d", timeout=120)
+            continue
+        remove(ident, before[key]["paths"])
+    after = space_items(ident, live)
+    return dict(
+        target=name,
+        freed=sum(max(0, before[k]["bytes"] - after[k]["bytes"]) for k in chosen),
+        remaining=sum(after[k]["bytes"] for k in chosen),
+    )
+
+
 def check_host(ident, expected):
     info = admin_tool(ident, "info").decode()
     match = re.search(r"(?m)^ID\s*:\s*([0-9a-fA-F-]+)", info)
@@ -874,6 +1047,8 @@ def main(params):
             return configuration(ident, name, params)
         if action in ("save", "settings"):
             return settings(ident, name, params)
+        if action in ("space_scan", "space_clean"):
+            return free_space(ident, name, params)
         if action == "clear_snapshots":
             return clear_snapshots(ident, name, params)
         if params.get("expected_host_id"):

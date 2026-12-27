@@ -85,6 +85,8 @@ Use `?engine=cassandra&mode=ip` on each IP-mode request. The API defaults to `mo
 | `POST /api/node/config` | Read the detected `kind`'s full YAML, heap sizes, file revision and node-local backup IDs. Treat this response as confidential. |
 | `POST /api/node/apply` | Confirm the same `kind` and `revision`, a YAML `document` up to 512 KiB and a `heap` object with `initial` and `maximum` in MiB. An empty object requests defaults. |
 | `POST /api/node/restore` | Confirm `kind`, current `revision` and an available `backup_id` from this node. Restart separately after saving or restoring. |
+| `POST /api/node/space_scan` | Submit the detected `kind` and an optional `sudo_password`. Returns removable `items` with `key`, `label`, `bytes`, `files` and `host` (system files). |
+| `POST /api/node/space_clean` | Confirm the same `kind` and the selected item keys in `items`. Returns `freed` and `remaining` bytes. |
 | `POST /api/node/restart` | Submit the detected `kind` and explicit confirmation. A successful response includes the readiness check in `ready`. |
 | `POST /api/provision/check` | Inspect SSH access, local database evidence and missing monitoring tools. IP mode takes the connection form under `connection`. Managed mode reads saved hosts. |
 | `POST /api/provision/verify` | Inspect dependencies and collect paired counters from ready hosts. |

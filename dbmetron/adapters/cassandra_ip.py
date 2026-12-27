@@ -48,6 +48,17 @@ def snapshot_option(conn):
     )
 
 
+def live_tables(node):
+    """Table IDs in the node's schema, or nothing if CQL is down. IDs name the data folders."""
+    try:
+        with session({"port": 9042, **node}) as conn:
+            host = conn.execute("SELECT host_id FROM system.local").one().host_id
+            rows = conn.execute("SELECT id FROM system_schema.tables")
+            return dict(live=[r.id.hex for r in rows], expected_host_id=str(host))
+    except LabError:
+        return dict(live=None)
+
+
 def identify_one(node):
     with session(node) as conn:
         row = conn.execute(
