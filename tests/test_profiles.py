@@ -36,6 +36,7 @@ class Profiles(unittest.TestCase):
             distribution="zipfian",
             threads=96,
             load_threads=48,
+            load_retries=10,
             target=0,
             warmup=60,
             before=120,

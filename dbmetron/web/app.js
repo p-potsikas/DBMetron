@@ -2797,7 +2797,12 @@ function bindActions() {
         : "Standard monitoring · Missing metrics will be reported.",
       data.load_recovery
         ? "Allow up to two retries per failed Load. Each retry removes only this attempt’s incomplete benchmark dataset and halves Load threads. Each attempt stays in Results."
-        : "Stop on Load failure. No automatic retries.",
+        : "Stop if the Load still fails. It is not repeated with fewer threads.",
+      data.load_retries
+        ? "Retry a failed insert up to " +
+          data.load_retries +
+          " times, about 3 s apart. Results report every failed attempt."
+        : "No insert retries. The first failed insert stops its Load thread and the Load fails.",
       "Run on " + cfg.cluster.name + " · " + reset.nodes.join(", ") + "?",
       manual
         ? "Manual mode · " +
@@ -3304,6 +3309,12 @@ function reliabilityReport(m) {
       " threads" +
       (test.retry_of ? " · Previous attempt " + esc(test.retry_of) : "") +
       "</p>";
+  const retried = m.result?.phases?.load?.errors;
+  if (m.result?.phases?.load?.verified_records && retried)
+    html +=
+      '<p class="warn">Load · ' +
+      fmt(retried, 0) +
+      " insert attempts failed and were retried. Every record is stored. Load throughput includes the waits. Load latency covers successful attempts only, so do not compare it with a Load without retries.</p>";
   if (m.measurement?.thread_counts?.locked)
     html += '<p class="mut">Strict Research Mode · Thread counts locked</p>';
   if (m.clean_start?.length) {

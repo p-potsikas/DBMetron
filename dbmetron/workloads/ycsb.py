@@ -19,6 +19,8 @@ from ..settings import INTERVAL, YCSB, LabError
 from .mix import OPERATIONS, PRESETS
 
 BRIDGE = Path(__file__).with_name("dbmetron.jar")
+# Seconds between attempts at the same insert. YCSB varies each wait by 20%.
+RETRY_WAIT = 3
 STATUS = re.compile(
     r"^\S+ \S+ (\d+) sec: (\d+) operations;(?: ([\d.,]+) current ops/sec)?"
 )
@@ -227,6 +229,8 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
         "workload="
         + (
             "site.ycsb.workloads.CoreWorkload"
+            if load and calibration
+            else "dbmetron.Load"
             if load
             else "dbmetron.Coverage"
             if coverage
@@ -249,6 +253,14 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
                     "operationcount": properties["recordcount"],
                 }
             )
+    if load and not calibration:
+        # A trial must not hide an overload. Only the real Load waits for the nodes.
+        properties.update(
+            {
+                "core_workload_insertion_retry_limit": t.get("load_retries", 0),
+                "core_workload_insertion_retry_interval": RETRY_WAIT,
+            }
+        )
     if not calibration:
         properties["hdrhistogram.percentiles"] = "95,99,99.9"
         if t.get("_hdr"):
@@ -446,7 +458,8 @@ def load_records(db, nodes, t, path):
                     JOB.say(
                         f"{int(match[2]) / (t['gb'] * 1e6):.1%} · {match[3] or 0} records/s"
                     )
-        if p.wait() or errors or inserted != t["gb"] * 1_000_000:
+        # A retried insert reports its failed attempts, but the record is stored.
+        if p.wait() or inserted != t["gb"] * 1_000_000:
             raise LoadFailure(
                 f"Load failed ({inserted} successful inserts, {errors} errors). Check load.log.\n"
                 + "\n".join(tail)[-640:],
@@ -462,12 +475,16 @@ def load_records(db, nodes, t, path):
             total - seconds + JOB.series[-1]["interval_s"], 6
         )
     JOB.say(f"Data load completed in {(time.monotonic() - start) / 60:.1f} minutes.")
+    if errors:
+        JOB.say(
+            f"{errors:,} insert attempts failed and were retried. No record is missing."
+        )
 
     return dict(
         duration_s=total,
         ops_mean=round(inserted / total, 6),
         operations=inserted,
-        errors=0,
+        errors=errors,
         coverage_pct=100,
         verified_records=inserted,
         stop_reason="dataset",

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import test_reliability
-from dbmetron import api, errorlog, metrics, probe
+from dbmetron import api, errorlog, metrics, probe, research
 from dbmetron import experiment as ex
 from dbmetron.job import Job
 from dbmetron.settings import LabError
@@ -104,6 +104,70 @@ class ZeroIntervals(unittest.TestCase):
             ycsb.load_records(Mock(), [], dict(gb=1), Path(work) / "load.log")
         self.assertEqual([r["ops"] for r in job.series], [80000, 0, 120000])
         self.assertEqual([r["interval_s"] for r in job.series], [5, 5, 5])
+
+    def load(self, *output):
+        job = Job()
+        job.progress = {}
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch.object(ycsb, "JOB", job),
+            patch.object(ycsb, "spawn", return_value=Mock(wait=lambda: 0)),
+            patch.object(ycsb, "lines") as lines,
+        ):
+            lines.return_value.__enter__ = lambda _: iter(o + "\n" for o in output)
+            lines.return_value.__exit__ = lambda *a: None
+            return ycsb.load_records(Mock(), [], dict(gb=1), Path(work) / "load.log")
+
+    def test_retried_inserts_complete_the_load_and_are_reported(self):
+        result = self.load(
+            STATUS.format(5, 1_000_000) + "200000 current ops/sec;",
+            "[OVERALL], RunTime(ms), 5000",
+            "[INSERT], Return=OK, 1000000",
+            "[INSERT], Return=ERROR, 128",
+        )
+        self.assertEqual((result["operations"], result["errors"]), (1_000_000, 128))
+        meta = dict(test=dict(gb=1), result=dict(phases=dict(load=result)))
+        research.phase_costs(meta)
+        self.assertEqual(result["successful_operations"], 1_000_000)
+        self.assertAlmostEqual(result["error_pct"], 0.012798, places=6)
+
+    def test_a_missing_record_still_fails_the_load(self):
+        with self.assertRaises(ycsb.LoadFailure) as caught:
+            self.load(
+                "[INSERT], Return=OK, 999999",
+                "[INSERT], Return=ERROR, 11",
+            )
+        self.assertEqual(
+            (caught.exception.inserted, caught.exception.errors), (999999, 11)
+        )
+
+    def test_only_the_real_load_retries(self):
+        db = Mock(binding="b", key="cassandra")
+        db.properties.return_value = {}
+        t = dict(
+            threads=1,
+            load_threads=1,
+            load_retries=7,
+            target=0,
+            gb=1,
+            distribution="uniform",
+            workload="A",
+        )
+        trial = dict(records=10, table="x", seconds=1)
+        for load, calibration, expected in (
+            (True, None, True),
+            (True, trial, False),
+            (False, None, False),
+        ):
+            with (
+                patch.object(ycsb, "JOB", Job()),
+                patch.object(ycsb.shutil, "which", return_value="java"),
+                patch.object(ycsb.subprocess, "Popen") as popen,
+            ):
+                ycsb.spawn(db, [], t, load, calibration=calibration)
+            args = popen.call_args[0][0]
+            self.assertEqual("workload=dbmetron.Load" in args, expected)
+            self.assertEqual("core_workload_insertion_retry_limit=7" in args, expected)
 
 
 class Probes(unittest.TestCase):

@@ -127,13 +127,15 @@ def phase_costs(meta):
                 "Failed RMW component calls cannot be mapped to distinct transactions."
             )
             continue
-        success = count - p["errors"]
+        # Load counts stored records, and its errors are attempts that were retried.
+        attempts = count + p["errors"] if phase == "load" else count
+        success = attempts - p["errors"]
         if success < 0:
             continue
         p.update(
             successful_operations=success,
             successful_ops_s=round(success / duration, 6),
-            error_pct=round(100 * p["errors"] / count, 6),
+            error_pct=round(100 * p["errors"] / attempts, 6),
         )
         if not success or phase == "transition":
             continue
@@ -318,6 +320,7 @@ LAUNCH = {
     "execution_mode",
     "keyspace",
     "load_recovery",
+    "load_retries",
     "planned_load_threads",
     "reload",
     "repetitions",
