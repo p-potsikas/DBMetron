@@ -412,6 +412,12 @@ For a first automatic sweep, select **Throughput sweep**, enter `5000, 10000, 15
 
 Operation-based, Hybrid, sweeps and repeated runs require a fixed topology. For a managed topology change, use one Time-based run. In Operation-based and Hybrid, optional warmup runs in a separate YCSB process. Warmup traffic does not consume the operation budget. Startup, in-flight operations and shutdown can increase elapsed time beyond a requested limit. See [Measurement protocol](docs/measurements.md) before comparing different modes.
 
+### Save profiles and run again
+
+**Saved profiles** in **02 · Experiment** keeps every setting on that page under a name, separately for each database and connection mode. Select a profile and click **Load** to fill the form. Profiles are stored in `profiles.json` on the controller. Sudo passwords are never included.
+
+**Run again** in an expanded run in **Results** restores its settings and starts the normal **Run experiment** review. Nothing is deleted before you confirm the listed nodes and keyspaces. A run that belongs to a series repeats the whole series. If the original run calibrated its threads, the measured counts are reused as manual counts, so that the runs stay comparable. The confirmation warns if the connected nodes differ from the original ones. A cold start stops at the form first, so that you can enter sudo passwords.
+
 ### Workloads and fresh datasets
 
 Open **Experiment → YCSB workload** to choose a YCSB CoreWorkload preset or a custom mix.

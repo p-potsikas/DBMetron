@@ -11,6 +11,7 @@
     <script defer src="/assets/diagnostics.js"></script>
     <script defer src="/assets/study.js"></script>
     <script defer src="/assets/results.js"></script>
+    <script defer src="/assets/profiles.js"></script>
     <script defer src="/assets/app.js"></script>
   </head>
   <body>
@@ -303,6 +304,28 @@
         </div>
         <fieldset id="experimentLock" class="plain">
           <div class="formColumn">
+            <section id="profilePanel">
+              <h2>Saved profiles</h2>
+              <p class="notice" id="profileNote" role="status" hidden></p>
+              <div class="profileRow">
+                <label>Profile<select id="profileList"></select></label>
+                <button type="button" id="loadProfile">Load</button>
+                <button type="button" id="deleteProfile" class="red">Delete</button>
+              </div>
+              <div class="profileRow">
+                <label
+                  >Name<input
+                    id="profileName"
+                    maxlength="80"
+                    autocomplete="off"
+                    placeholder="Workload B · 50 GB · RF 3"
+                /></label>
+                <button type="button" id="saveProfile">Save current settings</button>
+              </div>
+              <p class="mut">
+                A profile keeps every setting on this page on the controller. Passwords are never saved.
+              </p>
+            </section>
             <section>
               <h2>YCSB workload</h2>
               <div class="grid" id="common"></div>

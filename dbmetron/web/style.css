@@ -2128,3 +2128,18 @@ svg[data-figure] {
 .diskSpace small {
   color: var(--mut);
 }
+.profileRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-top: 12px;
+}
+.profileRow label {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.profileRow select,
+.profileRow input {
+  width: 100%;
+}
