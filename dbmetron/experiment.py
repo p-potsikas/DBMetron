@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from . import __version__, cleanup, cold, environment, reliability, research, validation
 from .adapters import fresh
+from .client import ClientMonitor, assess_run
 from .errorlog import ErrorLog
 from .job import JOB, Cancelled
 from .metrics import Monitor
@@ -117,6 +118,9 @@ def measure_load(db, nodes, t, meta, out):
         db.key,
         initial_phase="load",
     )
+    client = ClientMonitor(
+        nodes, out / "client.csv", origin, meta["id"], db.key, "load"
+    )
     started = time.monotonic()
     load = None
     try:
@@ -125,6 +129,7 @@ def measure_load(db, nodes, t, meta, out):
         wall = time.monotonic() - started
         result = meta["result"]
         result["resources"] = monitor.close()
+        client.finish(result)
         result["load_warnings"] = monitor.warnings
         for n in participants:
             name = n["name"]
@@ -137,6 +142,7 @@ def measure_load(db, nodes, t, meta, out):
             result["phases"].setdefault("load", {}).update(load, wall_s=round(wall, 4))
         instrumentation_notes(meta)
         research.phase_costs(meta)
+        assess_run(result, client.shared)
         save_series(out, meta)
     return origin
 
@@ -151,7 +157,7 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
     JOB.phase = "before" if t.get("cold_start") else "startup"
     if not meta["measurement"]["host_monitoring"]:
         participants = []
-        JOB.say("SSH monitoring is off. Only YCSB metrics will be recorded.")
+        JOB.say("SSH monitoring is off. Only YCSB and its machine will be measured.")
     monitor = Monitor(
         instrumentation(participants, t, db),
         db.container,
@@ -160,6 +166,14 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
         meta["id"],
         db.key,
         **({"initial_phase": "before"} if t.get("cold_start") else {}),
+    )
+    client = ClientMonitor(
+        nodes + ([peer] if t["action"] == "add" else []),
+        out / "client.csv",
+        origin,
+        meta["id"],
+        db.key,
+        JOB.phase,
     )
     traffic = None
     counted = t.get("size_protocol") == "coverage" or t.get("execution_mode") in (
@@ -174,6 +188,7 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
         phase_times[name] = time.monotonic()
         JOB.phase = name
         monitor.switch(name)
+        client.switch(name)
         meta["events"].append(
             {"phase": name, "elapsed_s": round(time.monotonic() - origin, 4)}
         )
@@ -247,6 +262,7 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
             {"phase": "finish", "elapsed_s": round(time.monotonic() - origin, 4)}
         )
         result.setdefault("resources", {}).update(monitor.close())
+        client.finish(result)
         if traffic:
             traffic.close()
         prior = result.get("phases", {}).get("load")
@@ -274,6 +290,7 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
                 JOB.say(f"{name} • {monitor.warnings[name]}")
         instrumentation_notes(meta)
         research.phase_costs(meta)
+        assess_run(result, client.shared)
         save_series(out, meta)
     if not result["phases"].get("before"):
         raise LabError("No baseline measurement was recorded.")
@@ -433,6 +450,7 @@ def run(store, t, passwords=None):
                     JOB.progress
                 ) = None
                 JOB.jmx = {}
+                JOB.client = None
                 JOB.output = []
             JOB.say(
                 f"Run {index + 1}/{total} · {size} GB · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"
@@ -498,6 +516,7 @@ def attempts(store, t, passwords=None):
                     JOB.progress = JOB.calibration = JOB.calibration_deadline = (
                         JOB.timer
                     ) = None
+                    JOB.client = None
                     JOB.output = []
                 JOB.say(
                     f"Load failed. Preserved {JOB.run_id}. Starting fresh attempt {index + 2}/3 · {t['load_threads']} Load threads."
@@ -574,6 +593,7 @@ def run_one(store, t, passwords=None):
             if t.get("dataset_passes")
             else None,
             "host_monitoring": monitoring,
+            "client_scope": "controller_host_and_ycsb_process",
             "network_scope": "host_interface" if monitoring else None,
             "cpu_ram_scope": ("host_and_optional_cgroup_v2" if db.container else "host")
             if monitoring

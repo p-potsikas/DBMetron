@@ -819,6 +819,9 @@ textarea::placeholder {
   color: var(--ink);
   font-size: 17px;
 }
+.clientSignals {
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+}
 .signals small {
   font-weight: 500;
   color: var(--mut);

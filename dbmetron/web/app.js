@@ -3068,6 +3068,101 @@ function hostCards() {
     })
     .join("");
 }
+// CPU and network of the controller. The assessment comes from the controller as well.
+const clientSignals = [
+  ["cpu_pct", "CPU", "%"],
+  ["ycsb_cpu_cores", "YCSB process", "cores"],
+  ["rx_mbps", "RX", "Mbit/s"],
+  ["tx_mbps", "TX", "Mbit/s"],
+];
+function clientVerdict(found, prefix = "") {
+  if (!found) return "";
+  const problem = ["client", "both", "shared"].includes(found.code);
+  return '<p class="notice' + (problem ? " problem" : "") + '">' + esc(prefix + found.text) + "</p>";
+}
+function clientPanel() {
+  const c = job.client;
+  $("clientPanel").hidden = !c;
+  if (!c) return;
+  const row = c.latest;
+  $("clientInfo").textContent = row
+    ? [
+        row.interface,
+        row.logical_cpus + " logical CPUs",
+        row.link_mbps ? fmt(row.link_mbps, 0) + " Mbit/s link" : "",
+        label[row.phase] || row.phase,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+  let html = c.error ? '<p class="warn">' + esc(c.error) + "</p>" : "";
+  if (row)
+    html +=
+      clientVerdict(c.assessment, "Last minute · ") +
+      '<div class="signals clientSignals">' +
+      clientSignals
+        .map(
+          ([key, title, unit]) =>
+            "<div><span>" +
+            title +
+            "</span><strong>" +
+            num(row[key]) +
+            " <small>" +
+            unit +
+            (key === "tx_mbps" && row.link_pct != null
+              ? " · " + fmt(row.link_pct, 1) + "% of link speed"
+              : "") +
+            "</small></strong>" +
+            (key === "cpu_pct"
+              ? '<div class="meter"><div style="width:' +
+                Math.min(100, row[key] || 0) +
+                '%"></div></div>'
+              : "") +
+            sparkline(c.trend, key) +
+            "</div>",
+        )
+        .join("") +
+      "</div>";
+  else if (!c.error)
+    html += '<p class="mut">' + (busy ? "Waiting for a sample…" : "No measurement recorded.") + "</p>";
+  $("clientUsage").innerHTML = html;
+}
+function clientReport(r) {
+  const phases = ["load", "before", "transition", "after"].filter((k) => r.client?.[k]);
+  let html = "";
+  if (r.client_warning) html += '<p class="warn">' + esc("YCSB machine · " + r.client_warning) + "</p>";
+  if (!phases.length) return html;
+  html += "<h3>YCSB machine · client or Cassandra limit</h3>";
+  for (const k of phases) html += clientVerdict(r.client[k].assessment, label[k] + " · ");
+  const pair = (v, key) => num(v[key + "_mean"]) + " / " + num(v[key + "_peak"]);
+  return (
+    html +
+    table(
+      [
+        "Phase",
+        "Interface",
+        "Samples",
+        "Logical CPUs",
+        "CPU (%)",
+        "YCSB process (cores)",
+        "RX (Mbit/s)",
+        "TX (Mbit/s)",
+        "Link used (%)",
+      ],
+      phases.map((k) => {
+        const v = r.client[k];
+        return [
+          label[k],
+          v.interface || "—",
+          v.samples,
+          v.logical_cpus,
+          ...["cpu_pct", "ycsb_cpu_cores", "rx_mbps", "tx_mbps", "link_pct"].map((key) => pair(v, key)),
+        ];
+      }),
+    ) +
+    '<p class="mut">Mean / peak of the machine that runs YCSB. CPU covers the whole machine. A mean of 80% or more counts as near the limit. This is evidence, not proof of the cause.</p>'
+  );
+}
 function durationText(seconds) {
   const total = Math.max(0, Math.floor(seconds));
   return [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
@@ -3155,6 +3250,7 @@ function monitor() {
   renderTiming();
   renderProgress();
   renderCalibration();
+  clientPanel();
   hostCards();
   renderLiveJmx();
   const resourcesOnly = !!job.kind || !job.series.length;
@@ -3478,6 +3574,7 @@ function historyItem(m) {
         summary,
       ) +
       '<p class="mut">Latency is in milliseconds. Each phase shows the median and maximum of its interval p99 values. Intervals belong to the phase in which they end.</p>';
+  html += clientReport(r);
   if (data.length)
     html +=
       "<h3>Average resource usage by node</h3>" +

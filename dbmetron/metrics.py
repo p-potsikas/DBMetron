@@ -469,6 +469,10 @@ class Monitor:
                                 {
                                     k: row.get(k)
                                     for k in (
+                                        "phase",
+                                        "elapsed_s",
+                                        "interval_s",
+                                        "disk_util_pct",
                                         "cpu_pct",
                                         "ram_pct",
                                         "rx_mbps",
