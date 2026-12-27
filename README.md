@@ -551,6 +551,12 @@ Open a run and select **Load** or **Run · Baseline** to see CPU utilization, RA
 
 A series report groups completed measurements by phase and the selected target or size. **Throughput sweep** plots requested and achieved throughput, per-operation median interval p99, CPU, RAM and network RX/TX by target. Expand **Repetition statistics** to inspect sample counts, means, sample standard deviations and two-sided 95% confidence intervals. Use **Select series** to prepare a comparison or workbook.
 
+### Grouped repetitions
+
+Completed runs with the same conditions form one row in **Results** with the mean and 95% confidence interval of throughput and p99. It does not matter whether they ran as one series or were started separately. Expand the row for every latency level, node resources, sample SD, coefficient of variation and the individual runs. Clear **Group repetitions** for a flat list by date.
+
+Runs share a group only if the database, connection mode, nodes and their configured limits, Cassandra version, workload mix, distribution, dataset, replication, consistency, thread counts, target, warmup, measurement limits, start procedure, SSH monitoring and note all match. **Use the note to keep apart conditions that DBMetron cannot see**, such as a change in `cassandra.yaml`. Zipfian runs with inserts from v0.19 or earlier stay apart from newer ones because their key space had a different size. Incomplete runs never count. Failed operations and mixed DBMetron versions are flagged.
+
 ### Compare experiments
 
 1. Tick two or more runs with phase data in **Results** and click **Compare**. The labels R1, R2 and so on follow the visible history order.
@@ -570,7 +576,7 @@ When phase data is available, **Comparison** contains editable Excel charts and 
 
 ### Delete results
 
-Select one or more runs in **Results**, click **Delete selected** and confirm the list. This permanently removes the run directories with their logs and CSV files from the controller. It does not remove data from the database nodes. Deletion is unavailable while a job runs. Export anything you need first.
+Click the bin next to a run in **Results**, or select several runs and click **Delete selected**, then confirm. This permanently removes the run directories with their logs and CSV files from the controller. It does not remove data from the database nodes. Deletion is unavailable while a job runs. Export anything you need first.
 
 ### Saved files
 
