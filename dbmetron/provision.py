@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import access, environment, metrics
 from .adapters import cassandra_admin, cassandra_check
 from .adapters.cassandra_ip import live_tables
+from .job import JOB
 from .remote import sh
 from .settings import LabError
 
@@ -44,8 +45,12 @@ fi
 """
 )
 # Report each filesystem once, even if several data directories share it.
-DISK = r"""
+DF_SUM = r"""
 df_sum() { awk 'NR>1 && !seen[$1 $6]++ {total+=$2; free+=$4} END {if (total) print "disk_total_kib=" total "\ndisk_free_kib=" free}'; }
+"""
+DISK = (
+    DF_SUM
+    + r"""
 disk=
 if [ "$docker_state" = running ] && [ -n "$runtime_id" ]; then
   disk=$(docker --host=unix:///var/run/docker.sock exec "$runtime_id" df -Pk /var/lib/cassandra 2>/dev/null | df_sum)
@@ -63,6 +68,9 @@ if [ -z "$disk" ]; then
 fi
 printf '%s\n' "$disk"
 """
+)
+# Benchmark and calibration samples stay free of extra SSH connections.
+DISK_PHASES = ("prepare", "reset", "load", "settle", "finish")
 TTL = 600
 # POSIX shell keeps diagnosis available on minimal Ubuntu installations.
 HOST_CHECK = r"""
@@ -148,6 +156,7 @@ def inspect(node, engine="cassandra"):
     total, free = values.get("disk_total_kib", ""), values.get("disk_free_kib", "")
     if total.isdigit() and free.isdigit():
         row.update(
+            checked_at=time.time(),
             disk_total_bytes=int(total) * 1024,
             disk_free_bytes=int(free) * 1024,
             disk_path=values.get("disk_path", "").strip() or None,
@@ -339,12 +348,27 @@ def install(node, container, approved, secret=None, engine="cassandra"):
     return checked
 
 
+def disk_command(row):
+    """Read the same filesystem as the last full check."""
+    paths = (row.get("disk_path") or "").split()
+    if not paths or not all(re.fullmatch(r"/[\w./-]*", p) for p in paths):
+        return None
+    df = "df -Pk -- " + " ".join(paths)
+    ident = row.get("container_id") or ""
+    if row.get("kind") == "docker" and paths != ["/"]:
+        if not re.fullmatch(r"[a-f0-9]{12,64}", ident):
+            return None
+        df = f"docker --host=unix:///var/run/docker.sock exec {ident} {df}"
+    return f"export LC_ALL=C\n{DF_SUM}\n{df} 2>/dev/null | df_sum\n"
+
+
 class Provisioner:
     """One short-lived review per controller. The API serializes check and install requests."""
 
     def __init__(self):
         self.plan = None
         self.targets = {}
+        self.disks = {}
 
     def register(self, store, node, row):
         if not row["ssh"] or store.db.key != "cassandra":
@@ -363,6 +387,36 @@ class Provisioner:
             time.monotonic() + TTL,
         )
         row["node_token"] = token
+        self.disks[node["ip"]] = (store.job_key, node.copy(), disk_command(row))
+
+    def disk(self, store):
+        """Read the free space of the checked nodes. Runs only df, so it can repeat often."""
+        if JOB.busy() and JOB.phase not in DISK_PHASES:
+            return dict(paused=True, rows=[])
+
+        def read(item):
+            _, node, cmd = item
+            try:
+                text = sh(node, cmd, timeout=10)
+                values = dict(ln.split("=", 1) for ln in text.splitlines() if "=" in ln)
+                return dict(
+                    ip=node["ip"],
+                    checked_at=time.time(),
+                    disk_total_bytes=int(values["disk_total_kib"]) * 1024,
+                    disk_free_bytes=int(values["disk_free_kib"]) * 1024,
+                )
+            except (OSError, KeyError, ValueError, LabError):
+                return dict(ip=node["ip"], failed=True)
+
+        items = [
+            item
+            for item in list(self.disks.values())
+            if item[0] == store.job_key and item[2]
+        ]
+        if not items:
+            return dict(paused=False, rows=[])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return dict(paused=False, rows=list(pool.map(access.inherit(read), items)))
 
     def node_action(self, store, action, data):
         key = data.get("node_token")
@@ -533,6 +587,7 @@ class Provisioner:
                 rows={r["ip"]: r for r in rows},
             )
         self.targets.clear()
+        self.disks.clear()
         for node, row in zip(nodes, rows, strict=True):
             self.register(store, node, row)
         return dict(rows=rows, token=token)

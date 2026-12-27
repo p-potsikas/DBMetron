@@ -1,12 +1,14 @@
 """Freeing space on a single node. Run the real file commands in a temporary folder."""
 
 import os
+import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from dbmetron import capacity, provision, reliability
 from dbmetron.adapters import cassandra_admin, node_agent
 from dbmetron.settings import LabError
 
@@ -90,6 +92,121 @@ class FreeSpace(unittest.TestCase):
         ):
             with self.assertRaises(LabError):
                 cassandra_admin.validate("space_clean", {**good, **change})
+
+    def test_only_released_commit_log_segments_are_offered(self):
+        folder = self.root / "commitlog"
+        folder.mkdir()
+        self.stub("read_config", return_value=f"commitlog_directory: {folder}".encode())
+        for n in range(4):
+            (folder / f"CommitLog-7-10{n}.log").write_bytes(b"x")
+        item = node_agent.space_items("", [])["commitlog"]
+        self.assertEqual(
+            [Path(p).name for p in item["paths"]],
+            ["CommitLog-7-100.log", "CommitLog-7-101.log"],
+        )
+
+    def test_large_folders_are_split_without_double_counting(self):
+        sizes = {
+            "/": 1000,
+            "/home": 600,
+            "/home/a": 550,
+            "/home/a/x.iso": 500,
+            "/var": 300,
+            "/var/lib": 40,
+        }
+        found = node_agent.largest(sizes, "/", 100)
+        self.assertEqual(
+            found,
+            [(500, "/home/a/x.iso", False), (300, "/var", False), (100, "/", True)],
+        )
+
+    def test_places_are_named_by_the_closest_parent(self):
+        places = {**node_agent.PLACES, "/data/c": "Cassandra data"}
+        self.assertEqual(node_agent.describe("/data/c/shop", places), "Cassandra data")
+        self.assertEqual(node_agent.describe("/home/me/a", places), "Personal files")
+        self.assertEqual(node_agent.describe("/data/other", places), "Not recognized")
+
+    def test_only_disabled_snap_revisions_are_old(self):
+        text = (
+            "Name    Version  Rev    Tracking       Publisher   Notes\n"
+            "core20  1        2318   latest/stable  canonical   base,disabled\n"
+            "core20  2        2379   latest/stable  canonical   base\n"
+            "mine    0.1      x1     -              -           disabled\n"
+        )
+        self.stub("attempt", return_value=text)
+        self.assertEqual(node_agent.old_snaps(), [("core20", "2318"), ("mine", "x1")])
+
+    def test_docker_reclaimable_counts_images_and_cache_only(self):
+        self.stub("Path")
+        text = (
+            "Images\t1.5GB (60%)\nContainers\t9GB (90%)\n"
+            "Local Volumes\t3GB (100%)\nBuild Cache\t20MB\n"
+        )
+        self.stub("attempt", return_value=text)
+        self.assertEqual(node_agent.docker_reclaimable(), [1500000000, 20000000])
+
+    def test_live_disk_reads_the_checked_filesystem_only(self):
+        ident = "a" * 64
+        cmd = provision.disk_command(
+            dict(kind="docker", container_id=ident, disk_path="/var/lib/cassandra")
+        )
+        self.assertIn(f"exec {ident} df -Pk -- /var/lib/cassandra", cmd)
+        out = subprocess.run(
+            [
+                "sh",
+                "-c",
+                provision.disk_command(dict(kind="native", disk_path="/tmp /")),
+            ],
+            capture_output=True,
+            text=True,
+        ).stdout
+        self.assertRegex(out, r"^disk_total_kib=\d+\ndisk_free_kib=\d+\n$")
+        for path in (None, "/a;reboot", "$(id)", "relative"):
+            self.assertIsNone(provision.disk_command(dict(disk_path=path)))
+
+    def test_live_disk_pauses_during_measurement(self):
+        setup, store = provision.Provisioner(), Mock(job_key="k")
+        setup.disks = {"1": ("k", {"ip": "1"}, "df"), "2": ("other", {"ip": "2"}, "df")}
+        text = "disk_total_kib=10\ndisk_free_kib=4\n"
+        with (
+            patch.object(provision, "JOB") as job,
+            patch.object(provision, "sh", return_value=text) as sh,
+        ):
+            job.busy.return_value, job.phase = True, "run"
+            self.assertEqual(setup.disk(store), dict(paused=True, rows=[]))
+            sh.assert_not_called()
+            job.phase = "load"
+            (row,) = setup.disk(store)["rows"]
+            self.assertEqual((row["ip"], row["disk_free_bytes"]), ("1", 4096))
+            sh.side_effect = LabError("down")
+            self.assertTrue(setup.disk(store)["rows"][0]["failed"])
+
+    def test_disk_usage_needs_root(self):
+        with patch("os.geteuid", return_value=1000):
+            self.assertEqual(node_agent.disk_usage(""), [])
+
+    def test_forecast_counts_the_space_that_cleaning_returns(self):
+        store = Mock()
+        store.state.return_value = {"active": ["a", "b"]}
+        store.node.side_effect = lambda name: dict(name=name)
+        seen = {
+            "a": dict(name="a", free=5_000_000_000, reclaim=30_000_000_000),
+            "b": dict(name="b", free=None, reclaim=0),
+        }
+        t = dict(gb=20, rf=2)
+        with patch.object(capacity, "look", side_effect=lambda n: seen[n["name"]]):
+            result = capacity.forecast(store, t)
+            self.assertEqual(result["required"], 40_000_000_000)
+            self.assertEqual([r["status"] for r in result["nodes"]], ["Low", "Unknown"])
+            self.assertEqual(result["fits_gb"], 17)
+            result = capacity.forecast(store, dict(t, gb=17))
+            self.assertEqual(result["nodes"][0]["status"], "OK")
+
+    def test_calibration_raises_the_peak_only(self):
+        options = dict(mode="standard", threads=[1, 2], repeats=5, records=100_000)
+        need = reliability.footprint(dict(gb=1, rf=1), 1, options)
+        self.assertEqual(need, (2_000_000_000, 4_000_000_000))
+        self.assertEqual(reliability.fit(3_000_000_000, *need), "Watch")
 
 
 if __name__ == "__main__":

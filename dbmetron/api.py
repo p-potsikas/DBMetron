@@ -11,6 +11,7 @@ from . import (
     __version__,
     access,
     calibration,
+    capacity,
     cleanup,
     cluster,
     cold,
@@ -116,6 +117,7 @@ def create_app(root=DATA):
                 "/api/cancel",
                 "/api/check",
                 "/api/plan",
+                "/api/disk",
                 "/api/runs/export",
             ):
                 if not mutation_lock.acquire(False):
@@ -224,6 +226,12 @@ def create_app(root=DATA):
         if JOB.busy():
             raise LabError("Wait for the current job to finish before checking nodes.")
         return jsonify(setup.request(current(), action, body()))
+
+    @app.post("/api/disk")
+    def disk():
+        response = jsonify(setup.disk(current()))
+        response.cache_control.no_store = True
+        return response
 
     @app.post("/api/node/<action>")
     def node_action(action):
@@ -360,10 +368,16 @@ def create_app(root=DATA):
         if s.db.key == "cassandra":
             t = s.test({**data, "reload": True})
             execution = research.configure(t, data)
+            t["gb"] = max(t.get("dataset_sizes", [t["gb"]]))
+            space = None
+            if data.get("discover") is True and not JOB.busy():
+                options = data.get("calibration")
+                space = capacity.forecast(
+                    s, t, options and calibration.settings(options, gb=t["gb"])
+                )
             return jsonify(
-                **experiment.plan(
-                    s, dict(t, gb=max(t.get("dataset_sizes", [t["gb"]])))
-                ),
+                **experiment.plan(s, t),
+                space=space,
                 reset=fresh.review(s)
                 if data.get("discover") is True
                 else fresh.owned(s),
