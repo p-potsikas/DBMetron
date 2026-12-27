@@ -190,6 +190,23 @@ class Reliability(unittest.TestCase):
             ex.run(self.store, self.t)
         self.reset.assert_called_once()
 
+    def test_a_disk_stall_is_named_and_a_wrapped_timeout_is_a_timeout(self):
+        (self.root / "load.log").write_text(
+            "DBMETRON_DRIVER a.WriteTimeoutException\n"
+            "DBMETRON_DRIVER a.NoHostAvailableException a.OperationTimedOutException\n"
+        )
+        (self.root / "resources.csv").write_text(
+            "node,phase,elapsed_s,interval_s,disk_util_pct,disk_iops\na,load,95,5,100,4.8\n"
+        )
+        meta = dict(measurement=dict(host_monitoring=False, record_count=10))
+        exc = ycsb.LoadFailure("failed", 5, 16, 95)
+        rel.investigate(self.root, meta, [dict(name="a")], "", {}, "load", exc)
+        found = meta["failure_diagnostics"]
+        self.assertIn("Disk stall", found["nodes"][0]["signals"])
+        self.assertIn(rel.RULES["Disk stall"], found["advice"])
+        self.assertTrue(found["retry_safe"])
+        self.assertFalse(any("schema" in advice for advice in found["advice"]))
+
     def test_disk_checks_per_node_and_watch(self):
         meta = dict(test=self.t, nodes=[{}])
         rel.space(

@@ -18,6 +18,7 @@ SIGNALS = {
     "CPU pressure": ("cpu_pct", 90, "Host CPU ≥ 90%"),
     "Network pressure": ("link_pct", 90, "RX or TX ≥ 90% of reported link speed"),
     "RAM pressure": ("ram_pct", 90, "Host RAM ≥ 90%"),
+    "Disk stall": ("disk_stall", 1, "Disk ≥ 90% busy with < 10 completed I/O per s"),
     "Disk activity": ("disk_util_pct", 90, "Busiest disk ≥ 90%"),
     "Disk latency": ("disk_await_ms", 20, "Average disk await ≥ 20 ms"),
 }
@@ -51,6 +52,12 @@ def value(row, key):
         return None
 
 
+def stalled(row):
+    """A busy disk that completes almost nothing is waiting for the device, not working."""
+    busy, done = value(row, "disk_util_pct"), value(row, "disk_iops")
+    return busy is not None and done is not None and busy >= 90 and done < 10
+
+
 def windows(rows, phase):
     result = []
     for row in rows:
@@ -78,6 +85,8 @@ def align(work, host, origin):
             if overlap > 0.5 * max(end - start, b - a):
                 pos = i + 1
                 match = {key: value(h, key) for key in FIELDS}
+                if value(h, "disk_iops") is not None:
+                    match["disk_stall"] = int(stalled(h))
                 match["overlap_pct"] = round(100 * overlap / max(end - start, b - a), 2)
                 if match["gc_ms"] is not None:
                     match["gc_pct"] = match["gc_ms"] / (10 * (b - a))

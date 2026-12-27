@@ -17,6 +17,7 @@ RULES = {
     "Storage error": "Inspect Cassandra and operating system I/O errors.",
     "Out of memory": "Check JVM heap, container limits and kernel OOM events.",
     "GC pause": "Compare GC time with heap occupancy and pause logs.",
+    "Disk stall": "The disk stopped completing I/O. Check the node's kernel log (dmesg) for disk timeouts, and the disk of the host if the node is a virtual machine.",
     "Compaction": "Check pending tasks and disk latency against a lower write rate.",
     "Flush": "Inspect flush queues and write latency.",
     "Overload": "Check thread pools and test a lower load concurrency.",
@@ -209,6 +210,8 @@ def nearby(path, phase, end):
                 ]:
                     if values[key] is not None:
                         values[dest] = values[key] * factor / dt
+            if diagnostics.stalled(row):
+                values["disk_stall"] = 1
             for key, v in values.items():
                 if v is not None:
                     peaks[key] = max(peaks.get(key, 0), round(v, 3))
@@ -254,7 +257,13 @@ def investigate(out, meta, nodes, container, marks, phase, exc):
         sample = readings.get(name, dict(samples=0, signals=[], peaks={}))
         evidence["nodes"].append(dict(name=name, log=log, **sample))
     for kind in driver["exceptions"]:
-        if "Timeout" in kind:
+        # The driver wraps its own timeout when the only node did not answer.
+        if (
+            kind == "NoHostAvailableException"
+            and "OperationTimedOutException" in driver["exceptions"]
+        ):
+            continue
+        if "Timeout" in kind or "TimedOut" in kind:
             advice.add(RULES["Timeout"])
         elif "Overloaded" in kind:
             advice.add(RULES["Overload"])
@@ -267,6 +276,8 @@ def investigate(out, meta, nodes, container, marks, phase, exc):
         for label in row["signals"]:
             if label in ("Heap pressure", "JVM GC"):
                 advice.add(RULES["GC pause"])
+            elif label == "Disk stall":
+                advice.add(RULES["Disk stall"])
             elif label.startswith("Disk"):
                 advice.add(
                     "Compare disk utilization and request latency with flush and compaction activity."

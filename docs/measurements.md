@@ -54,6 +54,8 @@ A positive throughput target uses intended latency, measured from the scheduled 
 
 Each reporting window nominally covers five seconds. The summary includes boundary windows. For a sensitivity check, recompute summaries excluding rows with `boundary=1`. Intervals without a completed operation are kept with zero throughput. Version 0.19.0 and earlier omitted them in Load and in count-based runs. A short transition can finish between two reports, leaving no YCSB sample assigned to that phase.
 
+During Load, `errors` counts failed insert attempts, `operations` counts stored records and `error_pct` is the share of failed attempts among all attempts. Version 0.23.0 and later repeat a failed insert up to `test.load_retries` times, about 3 seconds apart. The interval rates and `ops_mean` include these waits. The insert latency covers each successful attempt on its own and excludes failed attempts and waits. The stock YCSB retry stores empty fields, because the first attempt consumes the generated values. The `dbmetron.Load` workload rewinds them before every attempt.
+
 In timed phases of `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum of the interval rates. A completed run can contain failed operations. Check `errors` and `error_pct`, and `errors.log` for the details.
 
 **Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates, inserts, scans and read-modify-write transactions. YCSB reports the read and update steps of a read-modify-write transaction alongside its combined latency. Count the transaction once when checking throughput. A scan is one operation regardless of the number of records it returns. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
@@ -143,6 +145,7 @@ DBMetron samples the controller during Load and Run, also when SSH monitoring is
 | `target` | Neither side was near its limit and throughput reached at least 95% of the target rate |
 | `open` | Neither side was near its limit |
 | `headroom` | The YCSB machine had headroom and the nodes were not monitored |
+| `stall` | The disk of a node was at least 90% busy with fewer than 10 completed operations per second in at least one sample. `disk_stall_s` in `result.resources` holds the length. Repeat the run after fixing the disk |
 | `shared` | A node runs on the YCSB machine, so the limits cannot be separated |
 
 The threshold is a screening rule. A mean can hide short peaks and a single saturated thread, and a network path can be slower than the local link. Confirm a suspected client limit by repeating the run with a second client machine.

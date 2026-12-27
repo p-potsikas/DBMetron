@@ -567,6 +567,18 @@ def failed_operations(out, meta, nodes, container, marks):
         JOB.say("Failure diagnostics incomplete. The measurements are preserved.")
 
 
+def retried_inserts(out, meta, nodes, container, marks):
+    """The dataset is complete, but the nodes stopped answering. Keep the evidence."""
+    if not meta["result"].get("phases", {}).get("load", {}).get("errors"):
+        return
+    try:
+        reliability.investigate(out, meta, nodes, container, marks, "load", None)
+    except Cancelled:
+        raise
+    except Exception:
+        JOB.say("Load diagnostics incomplete. The measurements are preserved.")
+
+
 def run_one(store, t, passwords=None):
     JOB.timer = RunTimer(t)
     cfg = store.config()
@@ -701,6 +713,7 @@ def run_one(store, t, passwords=None):
                 active_phase = "load"
                 origin = measure_load(db, nodes, t, meta, out)
                 active_phase = None
+                retried_inserts(out, meta, nodes, db.container, marks)
                 if strict:
                     validation.coverage(out, meta, report, "load")
             else:

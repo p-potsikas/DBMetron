@@ -14,6 +14,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from . import access, storage
+from .diagnostics import stalled
 from .job import JOB
 from .remote import ssh_args
 from .settings import INTERVAL
@@ -189,6 +190,9 @@ def summarize(rows):
                 )
                 stats[key + "_peak"] = max(v for v, t in vals)
                 stats[key + "_samples"] = len(vals)
+        stall = sum(r["interval_s"] for r in group if stalled(r))
+        if stall:
+            stats["disk_stall_s"] = round(stall, 1)
         for key in ("rx_bytes", "tx_bytes"):
             vals = [r[key] for r in group if key in r]
             if vals:
