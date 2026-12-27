@@ -1,13 +1,16 @@
 """Execution plans, phase-normalized costs and independent repetition summaries."""
 
 import csv
+import hashlib
+import json
 import math
+import re
 import statistics
 from collections import defaultdict
 
 from .metrics import EXTRA, HEAP, TOTALS
 from .settings import LabError, integer
-from .workloads.mix import OPERATIONS
+from .workloads.mix import OPERATIONS, PRESETS
 
 MODES = ("time", "operations", "hybrid", "sweep", "coverage", "size_sweep")
 DEFAULT_RATES = list(range(5000, 40001, 5000))
@@ -250,17 +253,169 @@ HOST_MEASURES = (
 )
 
 
+def t95(df):
+    """Exact table up to 29 degrees of freedom, then the Cornish-Fisher expansion."""
+    if df < len(T95):
+        return T95[df]
+    z = 1.959963985
+    return (
+        z
+        + (z**3 + z) / (4 * df)
+        + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
+        + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * df**3)
+    )
+
+
 def describe(values):
     n = len(values)
     mean = statistics.mean(values)
     result = dict(n=n, mean=round(mean, 7))
-    if 2 <= n <= 30:
+    if n >= 2:
         sd = statistics.stdev(values)
-        margin = T95[n - 1] * sd / math.sqrt(n)
+        margin = t95(n - 1) * sd / math.sqrt(n)
         result.update(
             sd=round(sd, 7), low=round(mean - margin, 7), high=round(mean + margin, 7)
         )
     return result
+
+
+def observe(group, m, phases):
+    """Add one observation per metric. Hosts match by IP and skip monitoring warnings."""
+    test = m["test"]
+    result = m["result"]
+    hosts = {n["name"]: n["ip"] for n in m.get("nodes", [])}
+    for phase in phases:
+        point = result["phases"].get(phase, {})
+        if not point:
+            continue
+        # A retried Load ran with fewer threads than the rest of the series.
+        planned = test.get("planned_load_threads")
+        if phase == "load" and planned and planned != test["load_threads"]:
+            continue
+        for key in MEASURES:
+            if key in point:
+                group[(phase, "", key)].append(point[key])
+        if phase == "before" and "elapsed_s" in m:
+            group[(phase, "", "elapsed_s")].append(m["elapsed_s"])
+        warnings = result.get(
+            "load_warnings" if phase == "load" else "monitor_warnings", {}
+        )
+        for name, row in result.get("resources", {}).get(phase, {}).items():
+            if name in warnings:
+                continue
+            for key in HOST_MEASURES:
+                if key in row:
+                    group[(phase, hosts.get(name, name), key)].append(row[key])
+
+
+# Settings that describe how a run was launched, not what it measured.
+LAUNCH = {
+    "attempt",
+    "batch",
+    "calibration",
+    "coverage_seed",
+    "dataset_sizes",
+    "execution_mode",
+    "keyspace",
+    "load_recovery",
+    "planned_load_threads",
+    "reload",
+    "repetitions",
+    "reset",
+    "retry_of",
+    "retry_table_id",
+    "size_protocol",
+    "strict_research",
+    "sweep_rates",
+    "thread_mode",
+}
+
+
+def older_key_space(m):
+    """Before v0.20 the Zipfian key space of runs with inserts had a different size."""
+    t = m["test"]
+    if t.get("distribution") != "zipfian":
+        return False
+    mix = t.get("mix") or PRESETS.get(t["workload"]) or {}
+    version = re.match(r"(\d+)\.(\d+)", str(m.get("dbmetron_version") or "0.0"))
+    return bool(mix.get("insert")) and (
+        not version or (int(version[1]), int(version[2])) < (0, 20)
+    )
+
+
+def conditions(m):
+    """Everything that must match before two runs count as repetitions.
+
+    An unknown setting keeps runs apart, so a new option is never pooled by accident.
+    """
+    t = m["test"]
+    protocol = t.get("execution_mode") or "time"
+    if protocol == "size_sweep":
+        protocol = t.get("size_protocol")
+    elif protocol == "sweep":
+        protocol = "time"
+    # A missing option in an older run equals an option that is off.
+    test = {k: v for k, v in t.items() if k not in LAUNCH and v}
+    test["load_threads"] = t.get("planned_load_threads") or t.get("load_threads")
+    if protocol in ("coverage", "operations"):
+        test.pop("before", None)
+    if protocol == "coverage" and t.get("access_order") != "sequential":
+        test["coverage_seed"] = t.get("coverage_seed")
+    if t.get("action", "none") == "none":
+        for k in ("action", "after", "cleanup", "node"):
+            test.pop(k, None)
+    return dict(
+        engine=m.get("engine"),
+        mode=m.get("connection_mode"),
+        protocol=protocol,
+        test=test,
+        monitoring=m.get("measurement", {}).get("host_monitoring"),
+        older_key_space=older_key_space(m),
+        cluster={
+            k: m.get("cluster", {}).get(k)
+            for k in ("version", "num_tokens", "stream_mib")
+        },
+        nodes=sorted(
+            [
+                str(n.get(k))
+                for k in ("ip", "version", "cpus", "mem_gb", "heap_gb", "data_dir")
+            ]
+            for n in m.get("nodes", [])
+        ),
+    )
+
+
+def repetitions(items):
+    """Group completed runs with the same conditions, however they were launched."""
+    groups = defaultdict(list)
+    for m in items:
+        if (
+            m.get("complete")
+            and not m.get("kind")
+            and m.get("test", {}).get("workload")
+            and m.get("result", {}).get("phases", {}).get("before")
+        ):
+            text = json.dumps(conditions(m), sort_keys=True, default=str)
+            groups[hashlib.sha256(text.encode()).hexdigest()[:16]].append(m)
+    found = []
+    for key, members in groups.items():
+        if len(members) < 2:
+            continue
+        values = defaultdict(list)
+        for m in members:
+            observe(values, m, ("before", "load", "after"))
+        phases = {}
+        for (phase, host, name), series in values.items():
+            phases.setdefault(phase, {}).setdefault(host, {})[name] = describe(series)
+        found.append(
+            dict(
+                id=key,
+                ids=[m["id"] for m in members],
+                versions=sorted({m.get("dbmetron_version") or "—" for m in members}),
+                phases=phases,
+            )
+        )
+    return found
 
 
 def studies(items):
@@ -286,29 +441,7 @@ def studies(items):
         x = test["gb"] if by_size else test["target"]
         group = study["points"].setdefault(x, defaultdict(list))
         study["completed"] += 1
-        hosts = {n["name"]: n["ip"] for n in m.get("nodes", [])}
-        for phase in ("before", "load"):
-            point = m["result"]["phases"].get(phase, {})
-            if not point:
-                continue
-            # A retried Load ran with fewer threads than the rest of the series.
-            planned = test.get("planned_load_threads")
-            if phase == "load" and planned and planned != test["load_threads"]:
-                continue
-            for key in MEASURES:
-                if key in point:
-                    group[(phase, "", key)].append(point[key])
-            if phase == "before":
-                group[(phase, "", "elapsed_s")].append(m["elapsed_s"])
-            warnings = m["result"].get(
-                "load_warnings" if phase == "load" else "monitor_warnings", {}
-            )
-            for name, row in m["result"].get("resources", {}).get(phase, {}).items():
-                if name in warnings:
-                    continue
-                for key in HOST_MEASURES:
-                    if key in row:
-                        group[(phase, hosts.get(name, name), key)].append(row[key])
+        observe(group, m, ("before", "load"))
     for study in series.values():
         points = []
         for x, group in sorted(study["points"].items()):

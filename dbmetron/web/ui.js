@@ -334,7 +334,7 @@ const runHeads = [
   "Errors",
   "Status",
 ];
-function runCells(m, state) {
+function runCellList(m, state) {
   const t = m.test || {},
     p = m.result?.phases?.before;
   const kind = { calibration: "Thread calibration", recording: "Host recording", join: "Managed join" }[
@@ -384,6 +384,12 @@ function runCells(m, state) {
       : "—",
     '<span class="' + (state === "Completed" ? "tag" : "warn") + '">' + esc(state) + "</span>",
   ];
+  return cells;
+}
+function runCells(m, state) {
+  return joinCells(runCellList(m, state));
+}
+function joinCells(cells) {
   return cells
     .map((html, i) => '<span class="cell"><small>' + runHeads[i] + "</small>" + html + "</span>")
     .join("");
