@@ -2120,3 +2120,11 @@ svg[data-figure] {
   padding-left: 20px;
   overflow-wrap: anywhere;
 }
+.diskSpace strong,
+.diskSpace small {
+  display: block;
+  white-space: nowrap;
+}
+.diskSpace small {
+  color: var(--mut);
+}

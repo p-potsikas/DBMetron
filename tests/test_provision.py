@@ -1,6 +1,7 @@
 """Node setup and inventory tests using simulated SSH and local fixtures only."""
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -286,3 +287,43 @@ class Inventory(unittest.TestCase):
                 inventory_probe.network(IP),
                 dict(interface="eth2", mtu=1500, link_mbps=1000),
             )
+
+
+class DiskSpace(unittest.TestCase):
+    def report(self, script):
+        text = subprocess.run(
+            ["sh", "-c", script + provision.DISK],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return dict(line.split("=", 1) for line in text.splitlines())
+
+    def test_filesystem_is_counted_once_and_missing_data_uses_the_system_disk(self):
+        # Two data directories share one filesystem. A third has its own.
+        fake = r"""
+native=active; docker_state=none
+grep() { printf '/a\n/b\n/c d\n'; }
+df() {
+  echo Filesystem 1024-blocks Used Available Capacity Mounted on
+  case "$3" in
+    "/c d") echo /dev/y 500 1 400 1% /c ;;
+    *) echo /dev/x 1000 1 300 1% / ;;
+  esac
+}
+"""
+        values = self.report(fake)
+        self.assertEqual(values["disk_total_kib"], "1500")
+        self.assertEqual(values["disk_free_kib"], "700")
+        system = self.report("native=unknown\ndocker_state=none\n")
+        self.assertEqual(system["disk_path"], "/")
+        self.assertGreater(int(system["disk_total_kib"]), 0)
+
+    def test_row_contains_total_and_free_bytes(self):
+        text = READY + "disk_total_kib=1000\ndisk_free_kib=250\ndisk_path=/data \n"
+        with patch.object(provision, "sh", return_value=text):
+            row = provision.inspect(dict(ip="192.0.2.1", name="a", user="lab"))
+        self.assertEqual(
+            (row["disk_total_bytes"], row["disk_free_bytes"], row["disk_path"]),
+            (1024000, 256000, "/data"),
+        )
