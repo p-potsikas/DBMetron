@@ -141,7 +141,7 @@ function connectCursor(el, rows) {
       .setAttribute("transform", "translate(" + (166 + (742 * (row.t - left)) / span) + ",0)");
     svg.querySelectorAll("[data-reading]").forEach((t) => {
       const v = row[t.dataset.reading];
-      t.textContent = v == null ? "—" : fmt(v, 3) + " " + t.dataset.unit;
+      t.textContent = v == null ? "—" : num(v) + " " + t.dataset.unit;
     });
     el.querySelector(".cursorInfo").textContent =
       fmt(row.t, 2) +
@@ -250,7 +250,9 @@ function showDiagnostics(el, data, ip = "", live = false) {
       '<p class="mut">Throughput and p99 cover the whole workload. Other tracks show ' +
       esc(selector.value) +
       ". GC time and compaction work are per interval. Shading marks slow intervals. Hover, tap or use arrow keys to inspect aligned readings.</p>" +
+      '<div class="diagnosticSplit"><div>' +
       diagnosticPlot(node, op) +
+      "</div><div>" +
       '<h3>Automatic bottleneck analysis</h3><p class="' +
       (clues.length ? "warn" : "mut") +
       '">' +
@@ -277,7 +279,7 @@ function showDiagnostics(el, data, ip = "", live = false) {
       (evidence.length
         ? table(["Signal", "Threshold", "Slow hits", "Reference hits", "Difference", "Flag"], evidence)
         : "<p>Insufficient node counters.</p>") +
-      '<p class="mut">Only intervals overlapping by more than half of both durations are paired. GC time measures collection time. Completed compactions can include other tables. Confirm suspected limits with controlled repeat trials. Network checks require an interface speed in the inventory. GC and compaction counters cover the whole node JVM.</p></details>';
+      '<p class="mut">Only intervals overlapping by more than half of both durations are paired. GC time measures collection time. Completed compactions can include other tables. Confirm suspected limits with controlled repeat trials. Network checks require an interface speed in the inventory. GC and compaction counters cover the whole node JVM.</p></details></div></div>';
     connectCursor(body, node.points);
   }
   selector.onchange = operation.onchange = draw;

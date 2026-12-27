@@ -29,8 +29,8 @@ body {
   display: none !important;
 }
 .wrap {
-  width: min(1180px, 93%);
-  margin: auto;
+  width: 100%;
+  padding-inline: clamp(14px, 2.2vw, 44px);
 }
 header {
   background: var(--nav);
@@ -50,8 +50,8 @@ footer {
   flex-wrap: wrap;
 }
 .bar {
-  min-height: 77px;
-  padding: 13px 0;
+  min-height: 64px;
+  padding-block: 10px;
 }
 .brand {
   font-size: 23px;
@@ -470,21 +470,21 @@ pre {
 #chart .scroll svg {
   min-width: 570px;
 }
-.run summary {
+.run > summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 18px;
   font-size: 14px;
 }
-.run summary:before {
+.run > summary:before {
   content: "＋";
   color: var(--teal);
 }
-.run[open] summary:before {
+.run[open] > summary:before {
   content: "−";
 }
-.run summary span:last-child {
+.run > summary span:last-child {
   margin-left: auto;
 }
 .run .links a {
@@ -579,7 +579,7 @@ footer {
   footer {
     gap: 5px;
   }
-  .run summary span:last-child {
+  .run > summary span:last-child {
     margin: 0;
   }
 }
@@ -1482,7 +1482,7 @@ textarea::placeholder {
   .runRow {
     gap: 9px;
   }
-  .runRow summary {
+  .runRow .run > summary {
     gap: 6px 10px;
   }
   .compareControls button {
@@ -1507,7 +1507,7 @@ textarea::placeholder {
 .lineGrid,
 .statStrip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
   gap: 12px;
   margin: 12px 0;
 }
@@ -1567,17 +1567,6 @@ textarea::placeholder {
 }
 :root[data-theme="dark"] {
   --trace-lightness: 70%;
-}
-
-@media (min-width: 1000px) {
-  .hostTimeline .lineGrid,
-  #comparisonTrends .lineGrid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .hostTimeline .lineFigure svg text,
-  #comparisonTrends .lineFigure svg text {
-    font-size: 15px;
-  }
 }
 
 #executionChoices {
@@ -1720,4 +1709,407 @@ textarea::placeholder {
   .diagnosticPanel .actions label {
     width: 100%;
   }
+}
+
+/* Full-width layout */
+section p,
+.heading p {
+  max-width: 110ch;
+}
+section .notice {
+  max-width: none;
+}
+.pair,
+.chartPair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 540px), 1fr));
+  gap: 0 16px;
+}
+.chartPair {
+  gap: 0 28px;
+}
+.pair > section,
+.pair > section > pre {
+  min-width: 0;
+}
+#ipRows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+  gap: 12px;
+  max-height: 640px;
+}
+#ipRows .endpoint {
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+#ipRows .endpoint .single {
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: end;
+}
+#ipRows .endpoint .red {
+  grid-column: 3;
+}
+#ipRows .endpoint label {
+  align-self: end;
+}
+#ipRows .endpoint label:last-of-type {
+  grid-column: 2 / -1;
+}
+@media (min-width: 1200px) {
+  .ipForm {
+    grid-template-columns: minmax(0, 2.4fr) minmax(300px, 1fr);
+  }
+}
+.tiles {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: stretch;
+  margin-bottom: 16px;
+}
+.tiles > div {
+  margin: 0;
+}
+.tiles small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mut);
+}
+.tiles em {
+  font-style: normal;
+  font-size: 12px;
+}
+.tiles .alert {
+  border-color: var(--warn);
+}
+.tiles .alert em {
+  color: var(--warn);
+  font-weight: 600;
+}
+@media (max-width: 650px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+td.num,
+th.num {
+  text-align: right;
+}
+
+/* Experiment form with a summary that stays in view */
+fieldset.plain {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.formColumn {
+  min-width: 0;
+}
+#experiment .formColumn .grid:not(.calibrationModes) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+#experiment #ratesField,
+#experiment #sizesField {
+  grid-column: 1 / -1;
+}
+@media (min-width: 1100px) {
+  #experimentLock {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 0 16px;
+    align-items: start;
+  }
+  .formColumn {
+    grid-column: 1;
+  }
+  .formSummary {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    position: sticky;
+    top: 16px;
+  }
+  .locked .formSummary {
+    top: 80px;
+  }
+}
+@media (min-width: 1560px) {
+  #experimentLock {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 360px;
+  }
+  .formColumn + .formColumn {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .formSummary {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+#experimentLock:disabled .formColumn {
+  opacity: 0.6;
+}
+#experimentLock:disabled .calibrationModes label {
+  cursor: default;
+}
+#runSummary {
+  margin: 12px 0 0;
+}
+#runSummary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+#runSummary dt {
+  color: var(--mut);
+}
+#runSummary dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.notice.problem {
+  color: var(--warn);
+  background: var(--bg);
+  border: 1px solid currentColor;
+}
+
+/* Lock bar shown on every page while a job runs */
+#lockBar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  color: var(--ink);
+  background: var(--soft);
+  border-bottom: 1px solid var(--teal);
+}
+#lockBar.error,
+#lockBar.cancelled {
+  background: var(--card);
+  border-color: var(--red);
+}
+#lockBar .wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 56px;
+  padding-block: 8px;
+}
+#lockBar .wrap > div {
+  display: grid;
+  margin-right: auto;
+}
+#lockIcon {
+  color: var(--teal);
+  flex: none;
+}
+#lockDetail {
+  font-size: 13px;
+  color: var(--mut);
+}
+#lockProgress {
+  width: clamp(120px, 18vw, 320px);
+  height: 10px;
+  accent-color: var(--teal);
+}
+.locked #msg {
+  top: 68px;
+}
+
+/* Charts */
+.traceKey {
+  color: var(--mut);
+}
+.traceKey i,
+#chartTip i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-right: 6px;
+  flex: none;
+}
+svg[data-figure] {
+  cursor: crosshair;
+}
+#chart text.band {
+  font-weight: 600;
+}
+#chart h3 {
+  margin-top: 12px;
+}
+#chartTip {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  max-width: 320px;
+  padding: 9px 12px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px #0017293d;
+}
+#chartTip div {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+}
+#chartTip b {
+  margin-left: auto;
+  padding-left: 16px;
+}
+.meter {
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.meter div {
+  height: 100%;
+  background: currentColor;
+}
+.jmxMore {
+  grid-column: 1 / -1;
+}
+@media (min-width: 1300px) {
+  .tuneSplit {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+  }
+  .diagnosticSplit {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 28px;
+  }
+}
+.glossary {
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.glossary summary {
+  color: var(--teal);
+}
+.glossary dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 12px 28px;
+  margin: 12px 0 0;
+}
+.glossary dt {
+  font-weight: 650;
+}
+.glossary dd {
+  margin: 2px 0 0;
+  color: var(--mut);
+}
+
+/* Run history as a table whose rows open */
+#runs {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  overflow: clip;
+}
+#runs > section {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 10px 16px;
+}
+#runs > section:first-child {
+  border-top: 0;
+}
+.runHead,
+.run > summary {
+  display: grid;
+  grid-template-columns:
+    minmax(130px, 1.1fr) minmax(190px, 2fr) 70px minmax(110px, 1fr)
+    64px 96px 110px minmax(120px, 1fr) 56px 120px;
+  gap: 4px 16px;
+  align-items: center;
+}
+.runHead {
+  padding: 10px 16px 10px 65px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mut);
+  background: var(--bg);
+}
+.run > summary {
+  position: relative;
+  font-size: 13px;
+  font-weight: 500;
+  padding-left: 18px;
+}
+.run > summary:before {
+  position: absolute;
+  left: 0;
+}
+.run > summary span:last-child {
+  margin: 0;
+}
+.run > summary .cell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.run > summary .cell > span:not(.tag, .warn) {
+  display: block;
+}
+.run > summary .tag {
+  margin: 0;
+}
+.run > summary small {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.run > summary em {
+  display: block;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--mut);
+}
+.run > summary .cell > span em {
+  display: inline;
+}
+.runRow .chooseRun {
+  min-height: 36px;
+}
+@media (max-width: 1240px) {
+  .runHead {
+    display: none;
+  }
+  .run > summary {
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    align-items: start;
+  }
+  .run > summary small {
+    position: static;
+    display: block;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    font-size: 11px;
+    color: var(--mut);
+  }
+}
+.barLine em {
+  min-width: 46px;
+  font-style: normal;
+  font-size: 12px;
+  text-align: right;
+  color: var(--mut);
 }

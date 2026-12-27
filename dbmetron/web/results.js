@@ -132,6 +132,13 @@ function chartColor(i) {
 function runBadge(i) {
   return '<b class="runBadge" style="--run-color:' + chartColor(i) + '">R' + (i + 1) + "</b>";
 }
+// Differences use the first selected run as the reference.
+function change(v, base, i) {
+  if (!i) return Number.isFinite(base) ? "base" : "";
+  if (!Number.isFinite(v) || !(base > 0)) return "";
+  const pct = (100 * (v - base)) / base;
+  return (pct > 0 ? "+" : pct < 0 ? "−" : "") + fmt(Math.abs(pct), Math.abs(pct) < 10 ? 1 : 0) + "%";
+}
 function bars(title, values, ceiling = 0) {
   const max = Math.max(ceiling, ...values.filter(Number.isFinite), 0);
   return (
@@ -151,8 +158,10 @@ function bars(title, values, ceiling = 0) {
           ";width:" +
           width +
           '%"></div></div><strong>' +
-          (has ? fmt(v, 4) : "—") +
-          "</strong></div>"
+          (has ? num(v) : "—") +
+          "</strong>" +
+          (values.length > 1 ? "<em>" + change(v, values[0], i) + "</em>" : "") +
+          "</div>"
         );
       })
       .join("") +
@@ -189,7 +198,7 @@ function drawComparison() {
           "<div>" +
           runBadge(i) +
           "<span><strong>" +
-          esc(m.started ? new Date(m.started).toLocaleString("en-GB") : m.id) +
+          esc(m.started ? when(m.started) : m.id) +
           "</strong> · " +
           esc(details) +
           "</span></div>"
@@ -278,5 +287,5 @@ function drawComparison() {
   }
   $("comparisonBody").innerHTML =
     html +
-    '<p class="mut">A dash means no measurement. Each chart starts at zero. CPU, RAM and disk utilization use a 0–100 scale. GC and compaction counters are totals. Storage uses the final or peak reading. RX and TX include all traffic on the monitored interface.</p>';
+    '<p class="mut">Percentages show the difference from R1. A dash means no measurement. Each chart starts at zero. CPU, RAM and disk utilization use a 0–100 scale. GC and compaction counters are totals. Storage uses the final or peak reading. RX and TX include all traffic on the monitored interface.</p>';
 }

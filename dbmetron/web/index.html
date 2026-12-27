@@ -7,6 +7,7 @@
     <link rel="icon" href="/assets/mark.svg" type="image/svg+xml" />
     <script src="/assets/theme.js"></script>
     <link rel="stylesheet" href="/assets/style.css" />
+    <script defer src="/assets/ui.js"></script>
     <script defer src="/assets/diagnostics.js"></script>
     <script defer src="/assets/study.js"></script>
     <script defer src="/assets/results.js"></script>
@@ -82,6 +83,26 @@
         <a href="#results"><span>04</span> Results</a>
       </div>
     </nav>
+    <div id="lockBar" role="region" aria-label="Job status" hidden>
+      <div class="wrap">
+        <svg id="lockIcon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path
+            d="M7 10V7a5 5 0 0 1 10 0v3m-11 0h12v10H6z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <div><strong id="lockTitle"></strong><span id="lockDetail"></span></div>
+        <progress id="lockProgress" max="100" value="0" aria-label="Overall progress"></progress>
+        <a id="lockMonitor" href="#monitor">Open Monitor →</a>
+        <a id="lockResults" href="#results">View results →</a>
+        <button type="button" id="lockCancel" class="red">Cancel job</button>
+        <button type="button" id="lockDismiss">Dismiss</button>
+      </div>
+    </div>
+    <div id="chartTip" role="tooltip" hidden></div>
     <main class="wrap">
       <div id="msg" role="alert" hidden></div>
       <div class="summary">
@@ -279,275 +300,301 @@
             <p>Each record contains ten 100-byte fields before replication.</p>
           </div>
         </div>
-        <section>
-          <h2>YCSB workload</h2>
-          <div class="grid" id="common"></div>
-          <div id="customPanel" hidden>
-            <div class="section-title">
-              <h3>Custom workload</h3>
-              <strong id="mixTotal" role="status"></strong>
-            </div>
-            <div class="grid three" id="mixFields"></div>
-            <div class="actions">
-              <button type="button" id="saveMix">Save custom mix</button
-              ><span class="mut" id="mixNotice" role="status">Saved in this browser.</span>
-            </div>
+        <fieldset id="experimentLock" class="plain">
+          <div class="formColumn">
+            <section>
+              <h2>YCSB workload</h2>
+              <div class="grid" id="common"></div>
+              <div id="customPanel" hidden>
+                <div class="section-title">
+                  <h3>Custom workload</h3>
+                  <strong id="mixTotal" role="status"></strong>
+                </div>
+                <div class="grid three" id="mixFields"></div>
+                <div class="actions">
+                  <button type="button" id="saveMix">Save custom mix</button
+                  ><span class="mut" id="mixNotice" role="status">Saved in this browser.</span>
+                </div>
+              </div>
+              <p class="mut" id="workloadHint"></p>
+            </section>
+            <section id="executionPanel">
+              <h2>Benchmark execution mode</h2>
+              <div class="grid calibrationModes" id="executionChoices">
+                <label
+                  ><input type="radio" name="execution" value="time" checked /><span
+                    ><strong>Time-based</strong>Fixed duration</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="execution" value="operations" /><span
+                    ><strong>Operation-based</strong>Fixed operation count</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="execution" value="hybrid" /><span
+                    ><strong>Hybrid</strong>First limit reached</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="execution" value="sweep" /><span
+                    ><strong>Throughput sweep</strong>Automatic rate series</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="execution" value="coverage" /><span
+                    ><strong>Full Dataset Coverage</strong>Read every key once per pass</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="execution" value="size_sweep" /><span
+                    ><strong>Automatic Dataset Size Sweep</strong>Repeat across dataset sizes</span
+                  ></label
+                >
+              </div>
+              <div class="grid three">
+                <label
+                  >Repetitions per setting<input
+                    type="number"
+                    id="repetitions"
+                    min="1"
+                    max="30"
+                    value="1"
+                    required
+                /></label>
+                <label hidden id="opsField"
+                  >Operations per run<input
+                    type="number"
+                    id="operationCount"
+                    min="1"
+                    max="2000000000"
+                    value="10000000"
+                    required
+                /></label>
+                <label hidden id="ratesField"
+                  >Target rates (ops/s, ascending)<input
+                    id="sweepRates"
+                    value="5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000"
+                    required
+                /></label>
+              </div>
+              <div hidden id="sizeSettings" class="grid three">
+                <label id="sizesField"
+                  >Dataset sizes (GB, ascending)<input
+                    id="datasetSizes"
+                    value="1, 5, 10, 25, 50, 100, 250, 500, 1000"
+                /></label>
+                <label
+                  >Measurement per size<select id="sizeProtocol">
+                    <option value="coverage">Full Dataset Coverage</option>
+                    <option value="time">Time-based</option>
+                  </select></label
+                >
+              </div>
+              <div hidden id="coverageSettings" class="grid three">
+                <label
+                  >Access order<select id="accessOrder">
+                    <option value="random">Random without replacement</option>
+                    <option value="sequential">Sequential key IDs</option>
+                  </select></label
+                >
+                <label
+                  >Dataset passes<input type="number" id="datasetPasses" min="1" max="30" value="1"
+                /></label>
+                <label
+                  >Random seed<input type="number" id="coverageSeed" min="0" max="2147483647" value="42"
+                /></label>
+              </div>
+              <p class="mut" id="coverageNote" hidden>
+                Read-only Workload C. No warmup. Each pass reads every initial key once. A failed or
+                empty read invalidates coverage. Sequential IDs do not imply sequential disk I/O.
+              </p>
+              <p id="executionDetail" class="notice" role="status"></p>
+              <p class="mut">
+                Use at least two repetitions for a sample standard deviation and 95% confidence interval.
+                Five or more are recommended. Repeated runs and sweeps keep the topology fixed.
+              </p>
+            </section>
+            <section id="specificSection">
+              <h2 id="dbtitle"></h2>
+              <div class="grid" id="specific"></div>
+            </section>
+            <section>
+              <h2>Measurement phases</h2>
+              <div id="phases" class="grid three"></div>
+              <div class="grid two" id="options"></div>
+              <p class="mut" id="limitInfo">
+                Each timed phase ends at the first YCSB report that covers the requested duration.
+              </p>
+            </section>
           </div>
-          <p class="mut" id="workloadHint"></p>
-        </section>
-        <section id="executionPanel">
-          <h2>Benchmark execution mode</h2>
-          <div class="grid calibrationModes" id="executionChoices">
-            <label
-              ><input type="radio" name="execution" value="time" checked /><span
-                ><strong>Time-based</strong>Fixed duration</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="execution" value="operations" /><span
-                ><strong>Operation-based</strong>Fixed operation count</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="execution" value="hybrid" /><span
-                ><strong>Hybrid</strong>First limit reached</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="execution" value="sweep" /><span
-                ><strong>Throughput sweep</strong>Automatic rate series</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="execution" value="coverage" /><span
-                ><strong>Full Dataset Coverage</strong>Read every key once per pass</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="execution" value="size_sweep" /><span
-                ><strong>Automatic Dataset Size Sweep</strong>Repeat across dataset sizes</span
-              ></label
-            >
+          <div class="formColumn">
+            <section id="threadPanel">
+              <h2>Experiment threads</h2>
+              <div class="grid three" id="threadFields">
+                <label
+                  >Thread selection<select id="threadMode">
+                    <option value="automatic">Automatic · calibrate before running</option>
+                    <option value="manual">Manual · use these counts</option>
+                  </select></label
+                >
+              </div>
+              <p class="mut" id="threadHint"></p>
+              <div class="actions">
+                <button id="useSavedThreads" hidden>Use saved threads</button
+                ><span class="mut" id="savedTune"></span>
+              </div>
+            </section>
+            <section id="calibrationPanel">
+              <h2>Automatic thread calibration</h2>
+              <p>
+                Automatic calibration takes five samples per count and selects the highest median
+                throughput separately for loading and benchmarking. There is no p99 limit.
+              </p>
+              <div class="grid three calibrationModes" role="radiogroup" aria-label="Calibration mode">
+                <label
+                  ><input type="radio" name="calibrationMode" value="fast" /><span
+                    ><strong>Fast</strong>100 MB · 15 s default</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="calibrationMode" value="standard" checked /><span
+                    ><strong>Standard</strong>10% of dataset · 30 s default</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="calibrationMode" value="research" /><span
+                    ><strong>Research</strong>Full dataset · 60–120 s</span
+                  ></label
+                >
+              </div>
+              <p id="calibrationSize" class="notice" aria-live="polite"></p>
+              <label
+                >Thread counts · tested in ascending order<input
+                  id="threadRange"
+                  value="1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096"
+              /></label>
+              <div class="grid">
+                <label
+                  >Seconds per benchmark<input
+                    type="number"
+                    min="5"
+                    max="600"
+                    required
+                    value="30"
+                    id="sampleSeconds"
+                /></label>
+                <label
+                  >Samples per count<input type="number" value="5" readonly id="sampleRepeats"
+                /></label>
+                <label
+                  >Total timeout (minutes)<input
+                    type="number"
+                    min="1"
+                    max="10080"
+                    step="1"
+                    required
+                    value="60"
+                    id="calibrationTimeout"
+                /></label>
+                <label
+                  >Saturation threshold (%)<input
+                    type="number"
+                    min="0.1"
+                    max="100"
+                    step="0.1"
+                    required
+                    value="3"
+                    id="saturationPct"
+                /></label>
+              </div>
+              <label class="check"
+                ><input type="checkbox" id="sustainable" checked />Sustainable Thread Calibration</label
+              >
+              <div class="grid three" id="stabilityPanel">
+                <label
+                  >Target stability duration (s)<input
+                    type="number"
+                    id="stabilitySeconds"
+                    min="15"
+                    max="300"
+                    step="1"
+                    value="60"
+                    required
+                /></label>
+              </div>
+              <p class="mut" id="stabilityInfo">
+                Check up to three candidates per phase. Load writes up to one full dataset per candidate.
+                Benchmark runs for at least the configured sample duration. Reject stalls, errors or a
+                late rate below 80% of the initial rate.
+              </p>
+              <p id="calibrationRule" class="mut"></p>
+              <p id="calibrationWarning" class="warn" hidden></p>
+              <p class="mut">
+                The timeout covers both sweeps. On timeout, the experiment continues with the best
+                available median for each phase. A phase with no usable samples uses its configured count
+                above. High counts can exhaust client resources.
+              </p>
+              <div class="actions">
+                <button id="calibrate">Run calibration only</button>
+              </div>
+            </section>
+            <section id="startPolicy">
+              <h2>Start conditions</h2>
+              <p>
+                Every experiment removes the confirmed benchmark data and loads a fresh dataset.
+                Calibration uses a separate temporary keyspace.
+              </p>
+              <p class="mut">
+                Disk space preflight checks each monitored node before reset. Unknown capacity blocks
+                strict runs. After failures, read-only SSH checks summarize new Cassandra log events
+                without copying raw log lines.
+              </p>
+              <label class="check"
+                ><input id="strictResearch" type="checkbox" />Strict Research Mode</label
+              >
+              <p class="mut">
+                Requires a fixed topology and SSH on every node. Block each trial before reset if any
+                required metric is unavailable. Recheck before Load and Run and reject incomplete
+                samples. No automatic changes to Load or Benchmark threads during measurement or between
+                repetitions.
+              </p>
+              <label class="check"
+                ><input id="loadRecovery" type="checkbox" />Automatic Load Recovery</label
+              >
+              <p class="mut" id="recoveryInfo"></p>
+              <label class="check"
+                ><input id="coldStart" type="checkbox" />Cold start · restart Cassandra after
+                loading</label
+              >
+              <div id="coldDetail" hidden>
+                <p class="mut">
+                  Requires SSH to every cluster member. Restarts one Cassandra service or container at a
+                  time and measures from the first YCSB interval with no warmup. OS caches remain intact.
+                  Service may be interrupted.
+                </p>
+                <div class="grid" id="coldPasswords"></div>
+                <p class="mut">
+                  Leave blank for passwordless access. Passwords are used only for this run.
+                </p>
+              </div>
+            </section>
           </div>
-          <div class="grid three">
-            <label
-              >Repetitions per setting<input
-                type="number"
-                id="repetitions"
-                min="1"
-                max="30"
-                value="1"
-                required
-            /></label>
-            <label hidden id="opsField"
-              >Operations per run<input
-                type="number"
-                id="operationCount"
-                min="1"
-                max="2000000000"
-                value="10000000"
-                required
-            /></label>
-            <label hidden id="ratesField"
-              >Target rates (ops/s, ascending)<input
-                id="sweepRates"
-                value="5000, 10000, 15000, 20000, 25000, 30000, 35000, 40000"
-                required
-            /></label>
-          </div>
-          <div hidden id="sizeSettings" class="grid three">
-            <label id="sizesField"
-              >Dataset sizes (GB, ascending)<input
-                id="datasetSizes"
-                value="1, 5, 10, 25, 50, 100, 250, 500, 1000"
-            /></label>
-            <label
-              >Measurement per size<select id="sizeProtocol">
-                <option value="coverage">Full Dataset Coverage</option>
-                <option value="time">Time-based</option>
-              </select></label
-            >
-          </div>
-          <div hidden id="coverageSettings" class="grid three">
-            <label
-              >Access order<select id="accessOrder">
-                <option value="random">Random without replacement</option>
-                <option value="sequential">Sequential key IDs</option>
-              </select></label
-            >
-            <label
-              >Dataset passes<input type="number" id="datasetPasses" min="1" max="30" value="1"
-            /></label>
-            <label
-              >Random seed<input type="number" id="coverageSeed" min="0" max="2147483647" value="42"
-            /></label>
-          </div>
-          <p class="mut" id="coverageNote" hidden>
-            Read-only Workload C. No warmup. Each pass reads every initial key once. A failed or empty
-            read invalidates coverage. Sequential IDs do not imply sequential disk I/O.
-          </p>
-          <p id="executionDetail" class="notice" role="status"></p>
-          <p class="mut">
-            Use at least two repetitions for a sample standard deviation and 95% confidence interval.
-            Five or more are recommended. Repeated runs and sweeps keep the topology fixed.
-          </p>
-        </section>
-        <section id="threadPanel">
-          <h2>Experiment threads</h2>
-          <div class="grid three" id="threadFields">
-            <label
-              >Thread selection<select id="threadMode">
-                <option value="automatic">Automatic · calibrate before running</option>
-                <option value="manual">Manual · use these counts</option>
-              </select></label
-            >
-          </div>
-          <p class="mut" id="threadHint"></p>
-          <div class="actions">
-            <button id="useSavedThreads" hidden>Use saved threads</button
-            ><span class="mut" id="savedTune"></span>
-          </div>
-        </section>
-        <section id="calibrationPanel">
-          <h2>Automatic thread calibration</h2>
-          <p>
-            Automatic calibration takes five samples per count and selects the highest median throughput
-            separately for loading and benchmarking. There is no p99 limit.
-          </p>
-          <div class="grid three calibrationModes" role="radiogroup" aria-label="Calibration mode">
-            <label
-              ><input type="radio" name="calibrationMode" value="fast" /><span
-                ><strong>Fast</strong>100 MB · 15 s default</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="calibrationMode" value="standard" checked /><span
-                ><strong>Standard</strong>10% of dataset · 30 s default</span
-              ></label
-            >
-            <label
-              ><input type="radio" name="calibrationMode" value="research" /><span
-                ><strong>Research</strong>Full dataset · 60–120 s</span
-              ></label
-            >
-          </div>
-          <p id="calibrationSize" class="notice" aria-live="polite"></p>
-          <label
-            >Thread counts · tested in ascending order<input
-              id="threadRange"
-              value="1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096"
-          /></label>
-          <div class="grid">
-            <label
-              >Seconds per benchmark<input
-                type="number"
-                min="5"
-                max="600"
-                required
-                value="30"
-                id="sampleSeconds"
-            /></label>
-            <label>Samples per count<input type="number" value="5" readonly id="sampleRepeats" /></label>
-            <label
-              >Total timeout (minutes)<input
-                type="number"
-                min="1"
-                max="10080"
-                step="1"
-                required
-                value="60"
-                id="calibrationTimeout"
-            /></label>
-            <label
-              >Saturation threshold (%)<input
-                type="number"
-                min="0.1"
-                max="100"
-                step="0.1"
-                required
-                value="3"
-                id="saturationPct"
-            /></label>
-          </div>
-          <label class="check"
-            ><input type="checkbox" id="sustainable" checked />Sustainable Thread Calibration</label
-          >
-          <div class="grid three" id="stabilityPanel">
-            <label
-              >Target stability duration (s)<input
-                type="number"
-                id="stabilitySeconds"
-                min="15"
-                max="300"
-                step="1"
-                value="60"
-                required
-            /></label>
-          </div>
-          <p class="mut" id="stabilityInfo">
-            Check up to three candidates per phase. Load writes up to one full dataset per candidate.
-            Benchmark runs for at least the configured sample duration. Reject stalls, errors or a late
-            rate below 80% of the initial rate.
-          </p>
-          <p id="calibrationRule" class="mut"></p>
-          <p id="calibrationWarning" class="warn" hidden></p>
-          <p class="mut">
-            The timeout covers both sweeps. On timeout, the experiment continues with the best available
-            median for each phase. A phase with no usable samples uses its configured count above. High
-            counts can exhaust client resources.
-          </p>
-          <div class="actions">
-            <button id="calibrate">Run calibration only</button>
-          </div>
-        </section>
-        <section id="startPolicy">
-          <h2>Start conditions</h2>
-          <p>
-            Every experiment removes the confirmed benchmark data and loads a fresh dataset. Calibration
-            uses a separate temporary keyspace.
-          </p>
-          <p class="mut">
-            Disk space preflight checks each monitored node before reset. Unknown capacity blocks strict
-            runs. After failures, read-only SSH checks summarize new Cassandra log events without copying
-            raw log lines.
-          </p>
-          <label class="check"><input id="strictResearch" type="checkbox" />Strict Research Mode</label>
-          <p class="mut">
-            Requires a fixed topology and SSH on every node. Block each trial before reset if any
-            required metric is unavailable. Recheck before Load and Run and reject incomplete samples. No
-            automatic changes to Load or Benchmark threads during measurement or between repetitions.
-          </p>
-          <label class="check"><input id="loadRecovery" type="checkbox" />Automatic Load Recovery</label>
-          <p class="mut" id="recoveryInfo"></p>
-          <label class="check"
-            ><input id="coldStart" type="checkbox" />Cold start · restart Cassandra after loading</label
-          >
-          <div id="coldDetail" hidden>
-            <p class="mut">
-              Requires SSH to every cluster member. Restarts one Cassandra service or container at a time
-              and measures from the first YCSB interval with no warmup. OS caches remain intact. Service
-              may be interrupted.
-            </p>
-            <div class="grid" id="coldPasswords"></div>
-            <p class="mut">Leave blank for passwordless access. Passwords are used only for this run.</p>
-          </div>
-        </section>
-        <section id="specificSection">
-          <h2 id="dbtitle"></h2>
-          <div class="grid" id="specific"></div>
-        </section>
-        <section>
-          <h2>Measurement phases</h2>
-          <div id="phases" class="grid three"></div>
-          <div class="grid two" id="options"></div>
-          <p class="mut" id="limitInfo">
-            Each timed phase ends at the first YCSB report that covers the requested duration.
-          </p>
-          <p class="notice" id="est"></p>
-          <div class="actions">
-            <button id="run" class="primary">Run experiment</button><a href="#monitor">Monitor →</a>
-          </div>
-        </section>
+          <aside class="formSummary">
+            <section>
+              <h2 id="summaryTitle">Your next run</h2>
+              <p id="summaryLock" class="mut" hidden>
+                A job is running. The form unlocks when it finishes. You can close this page and the job
+                will continue on the controller.
+              </p>
+              <dl id="runSummary"></dl>
+              <p class="notice" id="est" role="status"></p>
+              <div class="actions">
+                <button id="run" class="primary">Run experiment</button><a href="#monitor">Monitor →</a>
+              </div>
+            </section>
+          </aside>
+        </fieldset>
       </article>
       <article id="monitor" hidden>
         <div class="heading">
@@ -558,41 +605,35 @@
           <button class="red" id="cancel" disabled>Cancel job</button>
         </div>
         <section hidden id="seriesProgress"></section>
-        <section id="runTime" hidden aria-label="Run timing">
-          <div class="clockRow">
-            <div><span>Run elapsed time</span><strong id="elapsedTime"></strong></div>
-            <div><span>Estimated run time left</span><strong id="remainingTime"></strong></div>
-            <div id="finishBlock">
-              <span>Estimated run finish · local time</span><strong id="finishTime"></strong>
+        <div class="pair">
+          <section id="runTime" hidden aria-label="Run timing">
+            <div class="clockRow">
+              <div><span>Run elapsed time</span><strong id="elapsedTime"></strong></div>
+              <div><span>Estimated run time left</span><strong id="remainingTime"></strong></div>
+              <div id="finishBlock">
+                <span>Estimated run finish · local time</span><strong id="finishTime"></strong>
+              </div>
             </div>
-          </div>
-          <p class="mut" id="timeNote"></p>
-        </section>
-        <section id="liveYcsb" hidden>
-          <div class="section-title">
-            <h2>Experiment progress</h2>
-            <strong id="overallPct"></strong>
-          </div>
-          <progress
-            id="overallBar"
-            max="100"
-            value="0"
-            aria-label="Estimated overall progress"
-          ></progress>
-          <div class="section-title"><strong id="stepTitle"></strong><span id="stepDetail"></span></div>
-          <progress id="stepBar" max="100" aria-label="Current stage progress"></progress>
-          <div class="section-title">
-            <h3>Live YCSB output</h3>
-            <label class="check"><input type="checkbox" id="rawOutput" />Show raw YCSB estimates</label>
-            <label class="check"><input type="checkbox" id="followOutput" checked />Follow output</label>
-          </div>
-          <pre id="ycsbStream" tabindex="0" aria-label="Latest YCSB lines"></pre>
-          <p class="mut">
-            Overall progress estimates completed stages. Each load uses reported operations and each
-            timed phase uses elapsed YCSB seconds. Raw YCSB estimates refer to the operation budget, even
-            in timed phases. The original logs are preserved.
-          </p>
-        </section>
+            <p class="mut" id="timeNote"></p>
+          </section>
+          <section id="liveYcsb" hidden>
+            <div class="section-title">
+              <h2>Experiment progress</h2>
+              <strong id="overallPct"></strong>
+            </div>
+            <progress
+              id="overallBar"
+              max="100"
+              value="0"
+              aria-label="Estimated overall progress"
+            ></progress>
+            <div class="section-title">
+              <strong id="stepTitle"></strong><span id="stepDetail"></span>
+            </div>
+            <progress id="stepBar" max="100" aria-label="Current stage progress"></progress>
+            <p class="mut">Overall progress is an estimate based on completed stages.</p>
+          </section>
+        </div>
         <section id="liveTune" hidden>
           <div class="section-title">
             <h2>Thread calibration</h2>
@@ -613,6 +654,7 @@
           </div>
         </section>
         <div class="tiles" id="kpis"></div>
+        <details class="glossary"></details>
         <section id="performance">
           <h2>YCSB performance</h2>
           <div id="chart"></div>
@@ -623,7 +665,10 @@
             <span id="coverage"></span>
           </div>
           <div id="hostCards"></div>
-          <div id="latest"></div>
+          <details class="traceGroup">
+            <summary>Exact values by node</summary>
+            <div id="latest"></div>
+          </details>
           <p class="mut" id="resourceHelp">
             CPU, RAM, and network metrics cover the host. The last two columns show container metrics
             when cgroup v2 is available.
@@ -646,13 +691,31 @@
           <p class="mut" id="jmxCaption"></p>
           <div id="jmxPlots" class="lineGrid"></div>
         </section>
-        <section>
-          <div class="section-title">
-            <h2>Job log</h2>
-            <a href="#results">Results →</a>
-          </div>
-          <pre id="log">No jobs yet.</pre>
-        </section>
+        <div class="pair">
+          <section id="liveOutput" hidden>
+            <div class="section-title">
+              <h2>Live YCSB output</h2>
+              <label class="check"
+                ><input type="checkbox" id="rawOutput" />Show raw YCSB estimates</label
+              >
+              <label class="check"
+                ><input type="checkbox" id="followOutput" checked />Follow output</label
+              >
+            </div>
+            <pre id="ycsbStream" tabindex="0" aria-label="Latest YCSB lines"></pre>
+            <p class="mut">
+              Raw YCSB estimates refer to the operation budget, even in timed phases. The original logs
+              are preserved.
+            </p>
+          </section>
+          <section>
+            <div class="section-title">
+              <h2>Job log</h2>
+              <a href="#results">Results →</a>
+            </div>
+            <pre id="log">No jobs yet.</pre>
+          </section>
+        </div>
       </article>
       <article id="results" hidden>
         <div class="heading">
@@ -664,6 +727,7 @@
           </div>
           <button id="refresh">Refresh</button>
         </div>
+        <details class="glossary"></details>
         <div id="studies"></div>
         <section id="comparePanel">
           <div class="section-title">
