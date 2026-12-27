@@ -70,7 +70,7 @@ class Repetitions(unittest.TestCase):
             keyspace="dbmetron_x",
             reset=dict(nodes=[]),
             cold_start=False,
-            load_retries=10,
+            load_retries=20,
         )
         series["batch"] = dict(id="s", total=6)
         self.assertEqual(self.groups(run(1), series), [["r1", "r2"]])

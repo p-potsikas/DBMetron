@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from dbmetron import client, experiment, export
+from dbmetron import client, experiment, export, metrics
 from dbmetron.api import create_app
 from dbmetron.job import Job
 from dbmetron.settings import write_json
@@ -100,6 +100,25 @@ class Assessment(unittest.TestCase):
         self.assertEqual(found["code"], "nodes")
         self.assertIn("n1 (disk 92%)", found["text"])
         self.assertIn("link speed", found["text"])
+
+    def test_a_stalled_disk_comes_first(self):
+        rows = [
+            dict(
+                phase="load",
+                node="n1",
+                interface="eth0",
+                interval_s=5,
+                disk_util_pct=util,
+                disk_iops=iops,
+            )
+            for util, iops in ((20, 172), (100, 4.8), (99.9, 0.2), (100, 250), (0, 0))
+        ]
+        row = metrics.summarize(rows)["load"]["n1"]
+        self.assertEqual(row["disk_stall_s"], 10)
+        found = client.assess({"cpu_pct_mean": 10}, {"n1": row})
+        self.assertEqual(found["code"], "stall")
+        self.assertIn("n1 (10 s)", found["text"])
+        self.assertNotIn("disk_stall_s", metrics.summarize(rows[:1])["load"]["n1"])
 
     def test_live_uses_only_the_current_phase(self):
         def row(phase, at, cpu, **kw):

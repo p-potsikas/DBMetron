@@ -3082,7 +3082,7 @@ const clientSignals = [
 ];
 function clientVerdict(found, prefix = "") {
   if (!found) return "";
-  const problem = ["client", "both", "shared"].includes(found.code);
+  const problem = ["client", "both", "shared", "stall"].includes(found.code);
   return '<p class="notice' + (problem ? " problem" : "") + '">' + esc(prefix + found.text) + "</p>";
 }
 function clientPanel() {

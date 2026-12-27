@@ -127,6 +127,7 @@ DBMetron samples the controller during Load and Run, also when SSH monitoring is
 | `target` | Neither side was near its limit and throughput reached at least 95% of the target rate |
 | `open` | Neither side was near its limit |
 | `headroom` | The YCSB machine had headroom and the nodes were not monitored |
+| `stall` | The disk of a node was at least 90% busy with fewer than 10 completed operations per second in at least one sample. `disk_stall_s` in `result.resources` holds the length. Repeat the run after fixing the disk |
 | `shared` | A node runs on the YCSB machine, so the limits cannot be separated |
 
 The threshold is a screening rule. A mean can hide short peaks and a single saturated thread, and a network path can be slower than the local link. Confirm a suspected client limit by repeating the run with a second client machine.
