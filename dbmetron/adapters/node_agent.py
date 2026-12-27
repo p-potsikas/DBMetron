@@ -816,8 +816,15 @@ SPACE = {
     "probe": "Temporary DBMetron files",
     "packages": "Downloaded APT packages",
     "journal": "System journal older than 7 days",
+    "commitlog": "Commit log (saved to data files first)",
+    "syslogs": "Rotated system logs",
+    "crash": "System crash reports and core dumps",
+    "snaps": "Old versions of Snap packages",
+    "docker": "Unused Docker images and build cache",
 }
-HOST_ITEMS = ("packages", "journal")
+HOST_ITEMS = ("packages", "journal", "syslogs", "crash", "snaps", "docker")
+# Another service may still want these. The user has to select them.
+OPTIONAL = ("docker",)
 QUIET = 'find "$@" 2>/dev/null || true'
 
 
@@ -919,6 +926,41 @@ def space_items(ident, live):
         items["journal"] = find(
             "", ["/var/log/journal"], "-type", "f", "-name", "*@*", "-mtime", "+7"
         )
+        items["syslogs"] = [
+            row
+            for row in find(
+                "",
+                ["/var/log"],
+                "-type",
+                "f",
+                "-mtime",
+                "+0",
+                "(",
+                *either(("*.gz", "*.xz", "*.old", "*.[0-9]")),
+                ")",
+            )
+            if not row[1].startswith(("/var/log/cassandra/", "/var/log/journal/"))
+        ]
+        items["crash"] = find(
+            "",
+            ["/var/crash", "/var/lib/systemd/coredump", "/var/lib/apport/coredump"],
+            *flat,
+            "-mmin",
+            "+10",
+        )
+        items["snaps"] = [
+            (path.stat().st_size, str(path))
+            for name, rev in old_snaps()
+            if (path := Path(f"/var/lib/snapd/snaps/{name}_{rev}.snap")).is_file()
+        ]
+        items["docker"] = [(size, "") for size in docker_reclaimable()]
+    if live is not None:
+        # Cassandra needs the newest segments. A flush releases the others.
+        folder = config_path(
+            ident, "commitlog_directory", "/var/lib/cassandra/commitlog"
+        )
+        segments = find(ident, [folder], *flat, "-name", "CommitLog-*.log")
+        items["commitlog"] = sorted(segments, key=lambda row: row[1])[:-2]
     result = {}
     for key, value in items.items():
         files, paths = value if key == "data" else (value, [p for _, p in value])
@@ -931,6 +973,201 @@ def space_items(ident, live):
         result[key] = dict(
             bytes=sum(size for size, _ in files), files=len(files), paths=paths
         )
+    return result
+
+
+def config_path(ident, key, default):
+    text = read_config(ident).decode()
+    match = re.search(
+        rf"(?m)^{key}:[ \t]*[\"']?(/[^\"'#\n]*?)[\"']?[ \t]*(?:#.*)?$", text
+    )
+    return match[1] if match else default
+
+
+def attempt(*args, timeout=60):
+    """Optional tools may be missing. Treat that as nothing to report."""
+    try:
+        return run(*args, timeout=timeout).decode(errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def old_snaps():
+    """Snap keeps the previous revision of each package as disabled."""
+    rows = [line.split() for line in attempt("snap", "list", "--all").splitlines()]
+    return [
+        (row[0], row[2])
+        for row in rows
+        if len(row) > 3
+        and "disabled" in row[-1].split(",")
+        and re.fullmatch(r"[a-z0-9_-]+", row[0])
+        and re.fullmatch(r"x?\d+", row[2])
+    ]
+
+
+def docker_reclaimable():
+    if not Path("/usr/bin/docker").exists():
+        return []
+    text = attempt(
+        "/usr/bin/docker",
+        "--host=unix:///var/run/docker.sock",
+        "system",
+        "df",
+        "--format",
+        "{{.Type}}\t{{.Reclaimable}}",
+    )
+    units = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+    found = re.findall(r"(?m)^(?:Images|Build Cache)\t([\d.]+)(B|kB|MB|GB|TB)\b", text)
+    return [size for n, unit in found if (size := int(float(n) * units[unit]))]
+
+
+# The longest matching path describes a location. None of these entries is removed.
+PLACES = {
+    "/": "Not recognized",
+    "/boot": "System start files",
+    "/usr": "Installed programs",
+    "/lib": "Installed programs",
+    "/etc": "System settings",
+    "/home": "Personal files",
+    "/root": "Files of the root account",
+    "/opt": "Additional software",
+    "/opt/cassandra": "Cassandra",
+    "/opt/dbmetron-cassandra": "Cassandra program",
+    "/tmp": "Temporary files",
+    "/var": "System and service data",
+    "/var/tmp": "Temporary files",
+    "/var/log": "Logs",
+    "/var/cache": "System caches",
+    "/var/lib/cassandra": "Cassandra data",
+    "/var/lib/docker": "Docker images, containers and volumes",
+    "/var/lib/containerd": "Docker images and containers",
+    "/var/lib/snapd": "Snap packages",
+    "/var/lib/mysql": "MySQL data",
+    "/var/lib/postgresql": "PostgreSQL data",
+    "/var/lib/mongodb": "MongoDB data",
+    "/swap.img": "Swap memory, needed by the system",
+    "/swapfile": "Swap memory, needed by the system",
+}
+
+
+def describe(path, places):
+    parents = [path, *(str(p) for p in Path(path).parents)]
+    return next(places[p] for p in parents if p in places)
+
+
+def largest(sizes, top, minimum):
+    """Split folders until the big parts are visible, without counting anything twice."""
+    children = {}
+    for path in sizes:
+        if path != top:
+            children.setdefault(str(Path(path).parent), []).append(path)
+    found = []
+
+    def split(path):
+        big = [p for p in children.get(path, []) if sizes[p] >= minimum]
+        if not big:
+            found.append((sizes[path], path, False))
+            return
+        rest = sizes[path] - sum(sizes[p] for p in big)
+        if rest >= minimum:
+            found.append((rest, path, True))
+        for child in big:
+            split(child)
+
+    split(top)
+    return sorted(found, reverse=True)
+
+
+def deleted_files(device):
+    """A running process keeps the space of a deleted file until it closes it."""
+    found = {}
+    for link in Path("/proc").glob("[0-9]*/fd/*"):
+        try:
+            stat = link.stat()
+            if stat.st_nlink == 0 and stat.st_dev == device and stat.st_blocks:
+                name = (link.parents[1] / "comm").read_text().strip()
+                found[stat.st_ino] = (stat.st_blocks * 512, name)
+        except OSError:
+            continue
+    return found.values()
+
+
+def disk_usage(ident):
+    """Show what fills the disks of this host, largest first. Reads sizes only."""
+    if os.geteuid() != 0:
+        return []
+    places = dict(PLACES)
+    tops = ["/"]
+    if not ident:
+        for folder in data_folders(ident):
+            places[folder] = "Cassandra data"
+            if not Path(folder).is_dir():
+                continue
+            mount = Path(folder)
+            while not mount.is_mount():
+                mount = mount.parent
+            if mount.stat().st_dev not in [Path(t).stat().st_dev for t in tops]:
+                tops.append(str(mount))
+    result = []
+    for top in tops:
+        stat = os.statvfs(top)
+        total = stat.f_blocks * stat.f_frsize
+        used = (stat.f_blocks - stat.f_bfree) * stat.f_frsize
+        free = stat.f_bavail * stat.f_frsize
+        minimum = max(100_000_000, total // 500)
+        report = dict(mount=top, total=total, used=used, free=free, rows=None)
+        result.append(report)
+        try:
+            text = run(
+                "sh",
+                "-c",
+                'nice -n 19 du -0 -x -a -k -d 5 -t 50M "$1" 2>/dev/null || true',
+                "du",
+                top,
+                timeout=240,
+            ).decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            continue
+        sizes = {}
+        for line in text.split("\0"):
+            size, _, path = line.partition("\t")
+            if size.isdigit() and path:
+                sizes[path] = int(size) * 1024
+        if top not in sizes:
+            continue
+        rows = [
+            dict(
+                bytes=size,
+                path=path,
+                rest=rest,
+                what=describe(path, places),
+            )
+            for size, path, rest in largest(sizes, top, minimum)
+        ]
+        held = {}
+        for size, name in deleted_files(os.stat(top).st_dev):
+            held[name] = held.get(name, 0) + size
+        rows += [
+            dict(
+                bytes=size,
+                path="",
+                rest=False,
+                what=f"Deleted files still open in {name}. Restart it to free the space",
+            )
+            for name, size in held.items()
+            if size >= minimum
+        ]
+        reserved = total - used - free
+        if reserved >= minimum:
+            rows.append(
+                dict(
+                    bytes=reserved,
+                    path="",
+                    rest=False,
+                    what="Reserved, not available for files",
+                )
+            )
+        report["rows"] = sorted(rows, key=lambda r: -r["bytes"])[:25]
     return result
 
 
@@ -954,9 +1191,11 @@ def free_space(ident, name, params):
                     files=item["files"],
                     folders=len(item["paths"]) if key == "data" else 0,
                     host=key in HOST_ITEMS,
+                    selected=key not in OPTIONAL,
                 )
                 for key, item in before.items()
             ],
+            usage=disk_usage(ident),
         )
     chosen = params["items"]
     require(
@@ -972,12 +1211,31 @@ def free_space(ident, name, params):
         elif key == "journal":
             run("/usr/bin/journalctl", "--vacuum-time=7d", timeout=120)
             continue
+        elif key == "commitlog":
+            admin_tool(ident, "flush", timeout=900)
+            # Cassandra deletes the released segments in the background.
+            for _ in range(10):
+                if not space_items(ident, live)[key]["files"]:
+                    break
+                time.sleep(1)
+            continue
+        elif key == "snaps":
+            for snap, rev in old_snaps():
+                run("snap", "remove", snap, "--revision=" + rev, timeout=300)
+            continue
+        elif key == "docker":
+            docker("image", "prune", "--all", "--force", timeout=600)
+            docker("builder", "prune", "--all", "--force", timeout=600)
+            continue
         remove(ident, before[key]["paths"])
     after = space_items(ident, live)
     return dict(
         target=name,
         freed=sum(max(0, before[k]["bytes"] - after[k]["bytes"]) for k in chosen),
-        remaining=sum(after[k]["bytes"] for k in chosen),
+        # Docker reports shared layers as reclaimable. Cassandra releases segments later.
+        remaining=sum(
+            after[k]["bytes"] for k in chosen if k not in ("docker", "commitlog")
+        ),
     )
 
 

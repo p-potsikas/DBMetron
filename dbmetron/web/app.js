@@ -1063,6 +1063,7 @@ function cleanable() {
   );
 }
 function diskSpace(cell, row) {
+  cell.replaceChildren();
   if (!row.disk_total_bytes) {
     cell.textContent = "—";
     return;
@@ -1079,20 +1080,106 @@ function diskSpace(cell, row) {
     row.disk_path === "/"
       ? "System disk. The Cassandra data directory was not found."
       : "Cassandra data · " + row.disk_path;
-  cell.append(main, note);
+  const source = document.createElement("small");
+  source.textContent = [
+    { live: "Live", paused: "Paused during measurement", failed: "No reading since" }[row.disk_state],
+    row.checked_at && new Date(row.checked_at * 1000).toLocaleTimeString(),
+    row.hostname,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  source.className = row.disk_state || "";
+  cell.append(main, note, source);
 }
+let diskReadAt = 0;
+let diskReading = false;
+async function liveDisk() {
+  const result = review;
+  if (
+    diskReading ||
+    provisioning ||
+    document.hidden ||
+    !result?.rows.some((r) => r.disk_total_bytes) ||
+    !$("healthRows").offsetParent ||
+    $("nodeDialog").open ||
+    // A running job gets fewer readings, so that they do not affect it.
+    performance.now() - diskReadAt < (busy ? 30000 : 5000)
+  )
+    return;
+  diskReading = true;
+  diskReadAt = performance.now();
+  try {
+    const found = await api("disk", {});
+    if (review !== result || provisioning) return;
+    const fresh = new Map(found.rows.map((r) => [r.ip, r]));
+    const lines = $("healthRows").querySelectorAll("tbody tr");
+    result.rows.forEach((row, i) => {
+      const { failed, ...values } = fresh.get(row.ip) || {};
+      if (!row.disk_total_bytes || (!found.paused && !values.ip)) return;
+      Object.assign(row, values, { disk_state: found.paused ? "paused" : failed ? "failed" : "live" });
+      diskSpace(lines[i].cells[4], row);
+    });
+  } catch {
+    // The status line already reports a lost controller. The last time stays visible here.
+  } finally {
+    diskReading = false;
+  }
+}
+setInterval(liveDisk, 1000);
 function nodeButtons(tr, row) {
   if (!row.node_token) return;
   const group = document.createElement("div");
   group.className = "nodeButtons";
+  const toggle = document.createElement("button"),
+    menu = document.createElement("div");
+  toggle.type = "button";
+  toggle.className = "dots";
+  toggle.textContent = "⋮";
+  toggle.title = "Actions";
+  toggle.disabled = busy || provisioning;
+  toggle.setAttribute("aria-label", "Actions · " + row.ip);
+  toggle.setAttribute("aria-haspopup", "menu");
+  toggle.setAttribute("aria-expanded", "false");
+  menu.className = "nodeMenu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Actions · " + row.ip);
+  // A popover is not clipped by the scrolling table and closes on Escape or an outside click.
+  menu.popover = "auto";
+  toggle.popoverTargetElement = menu;
+  const hide = () => menu.hidePopover();
+  menu.addEventListener("toggle", (e) => {
+    const open = e.newState === "open";
+    toggle.setAttribute("aria-expanded", String(open));
+    window[open ? "addEventListener" : "removeEventListener"]("scroll", hide, true);
+    window[open ? "addEventListener" : "removeEventListener"]("resize", hide);
+    if (!open) return;
+    const at = toggle.getBoundingClientRect(),
+      below = at.bottom + 4 + menu.offsetHeight <= innerHeight;
+    menu.style.left = Math.max(8, Math.min(at.left, innerWidth - menu.offsetWidth - 8)) + "px";
+    menu.style.top = Math.max(8, below ? at.bottom + 4 : at.top - 4 - menu.offsetHeight) + "px";
+    menu.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+  });
+  menu.onkeydown = (e) => {
+    const items = [...menu.querySelectorAll("button:not(:disabled)")],
+      now = items.indexOf(document.activeElement);
+    const next = { ArrowDown: now + 1, ArrowUp: now - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (next === undefined || !items.length) return;
+    e.preventDefault();
+    items[(next + items.length) % items.length].focus();
+  };
+  group.append(toggle, menu);
   function button(text, action, style = "") {
     const b = document.createElement("button");
     b.textContent = text;
     b.className = style;
-    b.setAttribute("aria-label", text + " · " + row.ip);
     b.disabled = busy || provisioning;
-    b.onclick = () => openNode(row, action);
-    group.append(b);
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.onclick = () => {
+      menu.hidePopover();
+      openNode(row, action);
+    };
+    menu.append(b);
   }
   if (row.database === "Not detected" && mode === "ip")
     button("Install Cassandra", "install", "primary");
@@ -1110,6 +1197,86 @@ function nodeButtons(tr, row) {
   // Cleaning uses CQL, so it does not depend on how Cassandra was detected over SSH.
   if (engine === "cassandra") button("Clean data", "clean", "red cleanData");
   tr.cells[3].append(group);
+}
+function spaceWarning(space) {
+  if (!space) return [];
+  const gb = (bytes) => fmt(bytes / 1e9, 1) + " GB";
+  const line = (r) =>
+    r.name +
+    " · " +
+    (r.available == null
+      ? "free space unknown"
+      : gb(r.available) +
+        " available after cleaning" +
+        (r.reclaim ? " (" + gb(r.free) + " free now)" : ""));
+  const lines = (status) => space.nodes.filter((r) => r.status === status).map(line);
+  const low = lines("Low"),
+    watch = lines("Watch"),
+    unknown = lines("Unknown");
+  const need = space.gb + " GB with replicas and compaction needs about ";
+  const result = [];
+  if (low.length)
+    result.push(
+      "⚠ NOT ENOUGH DISK SPACE · " +
+        need +
+        gb(space.required) +
+        " per node. The run will probably stop before Load, after your data is deleted.\n" +
+        low.join("\n") +
+        (space.fits_gb ? "\nLargest dataset that fits: " + space.fits_gb + " GB." : ""),
+    );
+  if (watch.length)
+    result.push(
+      "⚠ Calibration may run out of space · All trial tables together could need " +
+        gb(space.peak) +
+        " per node.\n" +
+        watch.join("\n"),
+    );
+  if (unknown.length)
+    result.push(
+      need + gb(space.required) + " per node. Check the space yourself.\n" + unknown.join("\n"),
+    );
+  if (!result.length)
+    result.push(
+      "Disk space is sufficient · " +
+        need +
+        gb(space.required) +
+        " per node.\n" +
+        lines("OK").join("\n"),
+    );
+  return result;
+}
+function usageReport(disks, size) {
+  if (!disks?.length) return "";
+  return (
+    "<h3>What takes up space</h3>" +
+    disks
+      .map(
+        (d) =>
+          "<p>" +
+          esc(d.mount) +
+          " · " +
+          size(d.used) +
+          " used · " +
+          size(d.free) +
+          " free of " +
+          size(d.total) +
+          "</p>" +
+          (d.rows
+            ? '<div class="spaceUsage">' +
+              table(
+                ["Size", "Location", "Contents"],
+                d.rows.map((r) => [
+                  size(r.bytes),
+                  r.path ? r.path + (r.rest ? " (other files)" : "") : "—",
+                  r.what,
+                ]),
+              ) +
+              "</div>"
+            : '<p class="warn">The check took too long. Try again when the node is idle.</p>'),
+      )
+      .join("") +
+    '<p class="mut">This list is for information. DBMetron does not delete these locations.</p>'
+  );
 }
 function keyspaceLabel(name) {
   const own =
@@ -1154,6 +1321,7 @@ function openNode(row, action) {
   dialog.oncancel = (e) => {
     if (working) e.preventDefault();
   };
+  dialog.classList.toggle("wide", action === "space");
   dialog.classList.remove("advanced");
   dialog.onclose = () => {
     if (dialog.open) return;
@@ -1484,7 +1652,16 @@ function openNode(row, action) {
     show("Looking for files that are no longer needed…");
     submit.hidden = true;
     try {
-      const found = await request("space_scan", { kind: row.kind });
+      let elevated = true,
+        found;
+      try {
+        found = await request("space_scan", { kind: row.kind, elevated });
+      } catch (e) {
+        // A Docker group member can check the container without sudo, but not the host.
+        if (row.kind !== "docker" || row.docker_root) throw e;
+        elevated = false;
+        found = await request("space_scan", { kind: row.kind });
+      }
       const items = found.items.filter((i) => i.files || i.folders);
       const size = (bytes) => (bytes >= 1e9 ? fmt(bytes / 1e9, 2) + " GB" : fmt(bytes / 1e6, 1) + " MB");
       content.innerHTML =
@@ -1499,11 +1676,20 @@ function openNode(row, action) {
             " free of " +
             size(row.disk_total_bytes) +
             "</p>"
-          : "");
-      sudo.parentElement.hidden = row.kind === "docker" && !row.docker_root;
-      if (!items.length) {
+          : "") +
+        usageReport(found.usage, size);
+      sudo.parentElement.hidden = false;
+      if (!elevated) {
+        show("Enter the sudo password to check the whole disk, not only the container.");
+        if (!items.length) return primary("Check with sudo", reviewSpace);
+        const again = document.createElement("button");
+        again.type = "button";
+        again.textContent = "Check whole disk";
+        again.onclick = reviewSpace;
+        content.append(again);
+      } else if (!items.length) {
         sudo.parentElement.hidden = true;
-        return show("Nothing to remove on this node.");
+        return show("Nothing to remove automatically on this node.");
       }
       const boxes = items.map((i) => {
         const label = document.createElement("label"),
@@ -1511,8 +1697,7 @@ function openNode(row, action) {
         label.className = "check";
         box.type = "checkbox";
         box.value = i.key;
-        // System files are outside Cassandra and DBMetron. Leave that choice to the user.
-        box.checked = !i.host;
+        box.checked = i.selected;
         label.append(
           box,
           i.label +
@@ -1547,6 +1732,7 @@ function openNode(row, action) {
         try {
           const result = await request("space_clean", {
             kind: row.kind,
+            elevated,
             confirm: true,
             items: picked.map((i) => i.key),
           });
@@ -1577,8 +1763,7 @@ function openNode(row, action) {
       for (const box of boxes) box.onchange = update;
       update();
       submit.className = "red";
-      show("Enter the sudo password again if this account needs one.");
-      if (sudo.parentElement.hidden) show("");
+      if (elevated) show("Enter the sudo password again if this account needs one.");
     } catch (e) {
       show("Enter the sudo password of this node to read its data and log folders. " + e.message, true);
       sudo.parentElement.hidden = false;
@@ -2581,7 +2766,14 @@ function bindActions() {
     )
       return;
     const data = test(),
-      p = await api("plan", { ...data, discover: true });
+      calibrated = engine === "cassandra" && data.thread_mode !== "manual";
+    message("Checking the free space on every node…", false);
+    const p = await api("plan", {
+      ...data,
+      discover: true,
+      ...(calibrated ? { calibration: calibrationOptions() } : {}),
+    });
+    message();
     if (!p.reset) {
       if (p.load && !confirm(schema.load_warning + "?")) return;
       return start("test", { ...data, confirm_load: p.load });
@@ -2596,6 +2788,7 @@ function bindActions() {
       throw Error("The node list changed. Refresh Infrastructure.");
     const runs = manual ? 0 : params.threads.length * 5;
     const warning = [
+      ...spaceWarning(p.space),
       ...(repeatNotice ? [repeatNotice] : []),
       mixDescription(data) + " · " + (data.access_order || data.distribution),
       executionSummary(p.execution, data, cold),
@@ -3451,6 +3644,7 @@ async function tick() {
   noteStatus(j);
   job = j;
   lastTimingUpdate = performance.now();
+  const finished = busy && j.status !== "running";
   busy = j.status === "running";
   const st = j.state;
   $("status").className = "state " + j.status;
@@ -3501,6 +3695,9 @@ async function tick() {
   const id = j.status + j.run_id;
   if (id !== previous && !$("results").hidden) await runs();
   previous = id;
+  // A job changes the free space. Replace the values read before it started.
+  if (finished && review?.connection && !dirty && !provisioning && !$("nodeDialog").open)
+    provision("check", review.connection).catch(() => {});
 }
 async function selectEngine(key, requestedMode = mode) {
   engine = key;

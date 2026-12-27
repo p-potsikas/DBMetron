@@ -33,8 +33,8 @@ OPTIONS = {
     "install": {"kind", "confirm", "sudo_password", "network", "engine"},
     "save": {"kind", "confirm", "sudo_password", "changes", "revision"},
     "restart": {"kind", "confirm", "sudo_password"},
-    "space_scan": {"kind", "sudo_password"},
-    "space_clean": {"kind", "confirm", "sudo_password", "items"},
+    "space_scan": {"kind", "sudo_password", "elevated"},
+    "space_clean": {"kind", "confirm", "sudo_password", "items", "elevated"},
 }
 
 

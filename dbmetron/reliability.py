@@ -27,9 +27,8 @@ RULES = {
 }
 
 
-def space(meta, report, stage, calibration=None, standalone=False, next_records=None):
-    """Estimate per-replica bytes. Avoid counting free space twice across data directories."""
-    t = meta["test"]
+def footprint(t, count, calibration=None, standalone=False, next_records=None):
+    """Bytes per node for the next write stage and for all stages, with room for compaction."""
     records = 0 if standalone else t["gb"] * 1_000_000
     peak = records
     if calibration:
@@ -44,21 +43,24 @@ def space(meta, report, stage, calibration=None, standalone=False, next_records=
             peak += min(3, len(calibration["threads"])) * t["gb"] * 1_000_000
     if next_records is not None:
         records = peak = next_records
+    return tuple(math.ceil(n * 2000 * t["rf"] / max(1, count)) for n in (records, peak))
+
+
+def fit(free, required, peak):
+    if free is None:
+        return "Unknown"
+    return "Low" if free < required else "Watch" if free < peak else "OK"
+
+
+def space(meta, report, stage, calibration=None, standalone=False, next_records=None):
+    """Estimate per-replica bytes. Avoid counting free space twice across data directories."""
+    t = meta["test"]
     nodes = report["stages"][-1]["nodes"]
-    required = math.ceil(records * 2000 * t["rf"] / max(1, len(nodes)))
-    upper = math.ceil(peak * 2000 * t["rf"] / max(1, len(nodes)))
+    required, upper = footprint(t, len(nodes), calibration, standalone, next_records)
     blocked = []
     for row in nodes:
         free = row.get("data_free_bytes")
-        status = (
-            "Unknown"
-            if free is None
-            else "Low"
-            if free < required
-            else "Watch"
-            if free < upper
-            else "OK"
-        )
+        status = fit(free, required, upper)
         meta.setdefault("disk_preflight", []).append(
             dict(
                 stage=stage,
