@@ -12,6 +12,7 @@ from . import (
     access,
     calibration,
     cleanup,
+    client,
     cluster,
     cold,
     diagnostics,
@@ -33,6 +34,7 @@ FILES = (
     "calibration.csv",
     "calibration.log",
     "resources.csv",
+    "client.csv",
     "run.json",
     "environment.json",
     "monitoring_validation.json",
@@ -477,6 +479,7 @@ def create_app(root=DATA):
                 jmx=metrics.live_jmx(JOB) if visible and JOB.jmx else None,
                 hosts=JOB.hosts.copy() if visible else {},
                 errors=JOB.errors.copy() if visible else {},
+                client=client.live(JOB) if visible else None,
                 trends={key: list(rows) for key, rows in JOB.trends.items()}
                 if visible
                 else {},

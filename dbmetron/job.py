@@ -28,6 +28,8 @@ class Job:
         self.timer = None
         self.batch = None
         self.errorlog = None
+        self.client = None  # Live CPU and network of this machine.
+        self.ycsb_pid = None
 
     def step(self, title, start, end, total=None, unit=""):
         if self.timer:
@@ -101,6 +103,8 @@ class Job:
             self.timer = None
             self.batch = None
             self.errorlog = None
+            self.client = None
+            self.ycsb_pid = None
 
             def run():
                 status = "error"

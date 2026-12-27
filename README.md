@@ -137,7 +137,7 @@ The modes keep separate configurations and share one run history. The [Docker la
 | Component | What you need |
 | --- | --- |
 | Controller | macOS or Ubuntu, Bash, curl, tar, trusted CA certificates, internet access to GitHub and PyPI for downloads, and a writable home directory |
-| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, Paramiko, PyYAML, XlsxWriter, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
+| Runtime | Python 3.10–3.13 for the web wizard, Java 17, Flask, Paramiko, PyYAML, XlsxWriter, psutil, the Python Cassandra driver, and the YCSB 0.17.0 Cassandra binding |
 | Existing cluster | Cassandra 5.0.x, a single datacenter for the benchmark's `SimpleStrategy` keyspace, and permission to inspect schema, create and drop benchmark keyspaces and tables, insert, read, and update rows |
 | Host monitoring | Linux, Python 3, `iproute2`, and SSH access by key or password from the controller to each node |
 | Operator | A modern browser and, for remote access, an SSH client |
@@ -236,6 +236,10 @@ Open **Monitor → Cassandra JMX by node → Performance and node activity**. Ch
 **Automatic bottleneck analysis** screens every sampled node. Shaded intervals flag slowdowns. Expand **Evidence and thresholds** to compare how often each signal appeared during slow and reference intervals. Select a different p99 operation to check mixed workloads. The live view uses the latest 120 intervals per source. **Results** analyzes the full saved phase, including older runs with suitable CSV data. **Compare** lets you switch between selected experiments in the diagnostic view. The Excel **Bottleneck evidence** sheet lists the per-operation counts, thresholds, percentage-point differences and candidate signals.
 
 A candidate means a signal occurred disproportionately often during slow intervals. The YCSB series describes the whole workload. Several nodes can share a signal, and client saturation or a configured target rate can also constrain throughput. Confirm a suspected bottleneck by changing one condition at a time and repeating the trial. See [the diagnostic method](docs/measurements.md#bottleneck-analysis) for eligibility rules and limitations.
+
+### Client or Cassandra limit
+
+During Load and Run, DBMetron also records the CPU and network of the machine that runs YCSB. SSH monitoring is not needed for this. **Monitor → YCSB machine** shows the live usage and states whether the client, the nodes, the target rate or none of them was near a limit in the last minute. **Results** keeps the same assessment for each phase, and the Excel export adds the **YCSB machine** sheets. If the YCSB machine was near its limit, do not attribute the throughput to Cassandra. See the [rules](docs/measurements.md#ycsb-machine).
 
 ### Adjust the heap on one node
 
@@ -571,6 +575,7 @@ The controller saves each run under `labdata/runs/<run_id>/` by default. The das
 | `monitoring_validation.json` | Cassandra trial checks, node identities, runtime versions, samples, failures and strict validation outcome |
 | `series.csv` | One row per YCSB reporting interval for the entire workload |
 | `resources.csv` | One row per monitored host and sample interval, present when host monitoring runs |
+| `client.csv` | CPU and network of the machine that runs YCSB, one row per sample interval |
 | `ycsb.log` | Raw YCSB output from the measurement process |
 | `load.log` | Raw output from a fresh dataset load |
 | `calibration.csv` | Per-trial throughput, latency, thread count, early and late rates for stability checks, and outcome |
@@ -707,7 +712,7 @@ The legacy `setup-client.sh` runs the controller installer with SSH support. Leg
 | APT installation fails | Check the selected host's sudo policy, package repositories and APT locks. Enter the sudo password for the selected account if required. |
 | Missing CPU or network samples | Check `measurement.host_monitoring`, SSH access, Python 3, `iproute2`, and whether the supplied IP belongs to a local interface on the node. |
 | Load fails or the table is missing | Review **Failure diagnostics** in Results. Inspect `load.log` or `ycsb.log`, check free space, and verify the recorded keyspace. Review the reset list before retrying. |
-| Throughput stays below target | Inspect operation errors and controller CPU and network use before attributing the limit to Cassandra. |
+| Throughput stays below target | Inspect operation errors and **YCSB machine** in Results before attributing the limit to Cassandra. |
 
 ## Development
 

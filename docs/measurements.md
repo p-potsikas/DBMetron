@@ -12,6 +12,7 @@ Each experiment has a directory under `labdata/runs/<run_id>/`, or under the con
 | `environment.json` | Pre-measurement hardware and software inventory by host, available since v0.5.0 |
 | `series.csv` | One row per YCSB reporting interval across the entire workload |
 | `resources.csv` | One row per host and sample interval when resource collection is enabled |
+| `client.csv` | One row per sample interval for the machine that runs YCSB |
 | `ycsb.log` | Raw output from the YCSB measurement process |
 | `load.log` | Raw insert output for a fresh load |
 | `errors.log` | Reported errors of the run in time order, with phase and source. States when no errors were reported |
@@ -101,6 +102,32 @@ The collector reads cumulative Linux counters approximately every five seconds a
 Host counters include other processes. Interface traffic includes YCSB, SSH, and unrelated transfers. During a managed transition, `network_gb` and `network_mb_s` describe the joining node's RX or the leaving node's TX in decimal GB and MB/s. These values include traffic beyond Cassandra streaming.
 
 For each phase and node, `result.resources` contains time-weighted means, peaks, valid sample counts, and byte totals. A joining host is monitored before it joins. A departing host is monitored until the end of sampling. Check actual membership before aggregating hosts. When comparing hosts with different CPU counts, account for the number of logical processors represented by each host percentage.
+
+## YCSB machine
+
+DBMetron samples the controller during Load and Run, also when SSH monitoring is off. It reads the counters locally with psutil on Linux and macOS, at the interval of the node samples and at phase changes. The samples are kept in `client.csv` and in `result.client`, apart from the nodes, so they never enter node totals or costs per operation.
+
+| Column | Meaning |
+| --- | --- |
+| `cpu_pct` | Busy time of the whole machine as a percentage of all logical CPU time, excluding idle, I/O wait and steal time |
+| `ycsb_cpu_cores` | CPU time of the YCSB process divided by elapsed time. A value of 1 represents one fully occupied core. Blank while the process starts or ends |
+| `interface` | Interfaces on the routes to the nodes. Rates are summed when there are several |
+| `rx_mbps`, `tx_mbps` | Decimal Mbit/s, including unrelated traffic on these interfaces |
+| `link_mbps`, `link_pct` | Reported link speed, and the higher of RX and TX on the busiest interface as a share of it. Blank when the system reports no speed |
+
+`result.client.<phase>.assessment` compares both sides using time-weighted means. A side counts as near its limit from 80%. For the client this covers CPU and link usage. For the nodes it covers CPU and the busiest disk.
+
+| Code | Finding |
+| --- | --- |
+| `client` | Only the YCSB machine was near its limit. Throughput may describe the client |
+| `nodes` | Only Cassandra nodes were near their limit |
+| `both` | Both sides were near their limit |
+| `target` | Neither side was near its limit and throughput reached at least 95% of the target rate |
+| `open` | Neither side was near its limit |
+| `headroom` | The YCSB machine had headroom and the nodes were not monitored |
+| `shared` | A node runs on the YCSB machine, so the limits cannot be separated |
+
+The threshold is a screening rule. A mean can hide short peaks and a single saturated thread, and a network path can be slower than the local link. Confirm a suspected client limit by repeating the run with a second client machine.
 
 ## Volume and coverage protocol
 

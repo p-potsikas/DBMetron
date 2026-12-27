@@ -280,7 +280,7 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
             properties["dbmetron.keyspaceoperations"] = calibration["records"]
     for key, value in properties.items():
         args.extend(["-p", f"{key}={value}"])
-    return subprocess.Popen(
+    process = subprocess.Popen(
         args,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -289,6 +289,8 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
         bufsize=1,
         start_new_session=True,
     )
+    JOB.ycsb_pid = process.pid
+    return process
 
 
 def kill(p):

@@ -660,6 +660,17 @@
           <h2>YCSB performance</h2>
           <div id="chart"></div>
         </section>
+        <section id="clientPanel" hidden>
+          <div class="section-title">
+            <h2>YCSB machine</h2>
+            <span class="mut" id="clientInfo"></span>
+          </div>
+          <div id="clientUsage"></div>
+          <p class="mut">
+            CPU and network of the machine that runs YCSB. They show whether Cassandra or the client sets
+            the limit. A mean of 80% or more counts as near the limit.
+          </p>
+        </section>
         <section>
           <div class="section-title">
             <h2>Resource usage by node</h2>
