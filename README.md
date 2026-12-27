@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.22.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.23.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Bottleneck analysis](#performance-and-node-activity) · [Live JMX](#live-jmx-charts) · [Strict Research Mode](#strict-research-mode) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Dataset size sweep](#automatic-dataset-size-sweep) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.22.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.22.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.23.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.23.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.22.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.23.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.22.0_all.deb
+sudo apt install ./dbmetron-installer_0.23.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.22.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.23.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.22.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.23.0.
 
 ```bash
 bash install.sh
@@ -238,6 +238,8 @@ Open **Monitor → Cassandra JMX by node → Performance and node activity**. Ch
 A candidate means a signal occurred disproportionately often during slow intervals. The YCSB series describes the whole workload. Several nodes can share a signal, and client saturation or a configured target rate can also constrain throughput. Confirm a suspected bottleneck by changing one condition at a time and repeating the trial. See [the diagnostic method](docs/measurements.md#bottleneck-analysis) for eligibility rules and limitations.
 
 ### Client or Cassandra limit
+
+**Monitor → Data and disk space** shows how many GB YCSB has created, and for each node the free space at the start, the free space now and the size of the Cassandra data. It updates every 5 seconds, also during the benchmark. The free space needs SSH monitoring. **Monitor → YCSB settings** shows the settings of the running YCSB process, with every property under **All YCSB properties**. Both are saved with the run, shown in **Results** and exported to the **Storage** and **YCSB settings** sheets in Excel. See the [definitions](docs/measurements.md#data-and-disk-space).
 
 During Load and Run, DBMetron also records the CPU and network of the machine that runs YCSB. SSH monitoring is not needed for this. **Monitor → YCSB machine** shows the live usage and states whether the client, the nodes, the target rate or none of them was near a limit in the last minute. **Results** keeps the same assessment for each phase, and the Excel export adds the **YCSB machine** sheets. If the YCSB machine was near its limit, do not attribute the throughput to Cassandra. See the [rules](docs/measurements.md#ycsb-machine).
 
@@ -504,12 +506,18 @@ Enabled by default in the dashboard. The regular five samples rank the candidate
 1. **Run experiment** checks the free space on every node over SSH before you confirm. It adds the space that cleaning will return and compares the result with the estimated need, including replicas and compaction. If the largest dataset does not fit, the confirmation starts with a warning and shows the largest size that does. Nothing is deleted before you confirm.
 2. Use **Infrastructure → Verify all metrics** to inspect free space on the Cassandra data filesystem. The local JMX helper discovers the configured data directories on each node. After cleaning, a preflight compares the least available data filesystem per node with twice the logical volume multiplied by the replication factor and divided by node count. The estimate assumes even placement and reserves room for compaction. Snapshots, commit logs, index growth and placement skew may require more space.
 3. **Low** stops the attempt before the next write stage. **Watch** signals a larger possible calibration footprint. DBMetron accounts for accumulated trial writes, rechecks if the budget would be exceeded and checks again after calibration. **Unknown** appears when SSH, local JMX or filesystem access is unavailable. Strict mode stops on unknown capacity. Standard mode warns and permits CQL-only use.
-4. **Experiment → Start conditions → Automatic Load Recovery** is off by default. Enabling it authorizes up to two new attempts after partial YCSB insert failures. For example, a failed Load with 128 threads can retry at 64 and then 32. Each retry confirms dataset ownership and table identity, removes only the incomplete benchmark dataset, and loads from the beginning. No in-place resume or change to Benchmark threads is performed. A reduced count applies to that run only. The next run in the series starts again with the planned count, and may need its own retry. Series statistics exclude Load measurements taken with a reduced count. API clients must set both `load_recovery` and `confirm_recovery` to true.
-5. Each attempt keeps its own ID, logs, metrics and outcome. The next attempt records `test.retry_of`. Cancellation, Run failures, no confirmed inserts, changed ownership, known storage failures, out-of-memory events and non-timeout driver errors other than overload stop recovery. Strict mode disables it. Failed attempts are excluded from completed-run summaries.
+4. **Load retries per insert** defaults to 20 and accepts 0–100. A node that stops answering for a few seconds makes inserts time out. YCSB alone ends each Load thread at its first failed insert, so one short pause stops the whole Load. DBMetron waits about 3 seconds and sends the same record again. The default outlasts a pause of about one minute. The Load still fails when an insert runs out of retries. Set 0 to stop at the first failure.
+   - Results report every failed attempt under **Errors** and in `errors.log`, with the same node evidence as a failed Load.
+   - Load throughput includes the waits. Load latency covers successful attempts only, so it hides the pause. Do not compare it with a Load without retries. A Load without failed attempts is measured as before.
+   - **Disk stall** in the diagnostics means that a disk was at least 90% busy but completed fewer than 10 operations per second. The device stopped answering. Look for disk timeouts in the kernel log of the node with `sudo dmesg -T | grep -i timeout`. Do not use such a run for a comparison.
+   - Many retries without a disk stall mean that the nodes cannot sustain the Load rate. Lower the Load threads and keep the same count for every size you compare.
+   - Calibration trials never retry, so a thread count that overloads the nodes is still rejected.
+5. **Experiment → Start conditions → Automatic Load Recovery** is off by default. Enabling it authorizes up to two new attempts after a Load that failed despite its insert retries. For example, a failed Load with 128 threads can retry at 64 and then 32. Each retry confirms dataset ownership and table identity, removes only the incomplete benchmark dataset, and loads from the beginning. No in-place resume or change to Benchmark threads is performed. A reduced count applies to that run only. The next run in the series starts again with the planned count, and may need its own retry. Series statistics exclude Load measurements taken with a reduced count. API clients must set both `load_recovery` and `confirm_recovery` to true.
+6. Each attempt keeps its own ID, logs, metrics and outcome. The next attempt records `test.retry_of`. Cancellation, Run failures, no confirmed inserts, changed ownership, known storage failures, out-of-memory events and non-timeout driver errors other than overload stop recovery. Strict mode disables it. Failed attempts are excluded from completed-run summaries.
 
 ### Failure diagnostics
 
-Failed operations in the Run phase do not discard the measurement. The run completes, reports its error count and percentage, and the series continues. A run fails when every measured operation failed, or in Full Dataset Coverage when any read failed. Failed inserts still stop the Load phase, because the dataset would be incomplete.
+Failed operations in the Run phase do not discard the measurement. The run completes, reports its error count and percentage, and the series continues. A run fails when every measured operation failed, or in Full Dataset Coverage when any read failed. An insert that still fails after its retries stops the Load phase, because the dataset would be incomplete.
 
 Each run has its own `errors.log`. It collects failed operations per YCSB interval, driver exceptions, interrupted host monitoring, Cassandra log events and the error that stopped the run. Identical consecutive entries are counted once.
 

@@ -1833,10 +1833,12 @@ fieldset.plain {
 #experimentLock:disabled .calibrationModes label {
   cursor: default;
 }
-#runSummary {
+#runSummary,
+.settingsList {
   margin: 12px 0 0;
 }
-#runSummary > div {
+#runSummary > div,
+.settingsList > div {
   display: flex;
   justify-content: space-between;
   gap: 16px;
@@ -1844,10 +1846,12 @@ fieldset.plain {
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
-#runSummary dt {
+#runSummary dt,
+.settingsList dt {
   color: var(--mut);
 }
-#runSummary dd {
+#runSummary dd,
+.settingsList dd {
   margin: 0;
   font-weight: 600;
   text-align: right;
@@ -2222,4 +2226,26 @@ svg[data-figure] {
 .profileRow select,
 .profileRow input {
   width: 100%;
+}
+.settingsList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 0 24px;
+}
+.bigFigure {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 8px;
+  color: var(--mut);
+}
+.bigFigure strong {
+  color: var(--ink);
+  font-size: 23px;
+}
+#storageBody progress {
+  width: 100%;
+}
+#ycsbBody details {
+  margin-top: 16px;
 }

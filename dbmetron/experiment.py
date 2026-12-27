@@ -5,7 +5,16 @@ import secrets
 import time
 from datetime import datetime, timezone
 
-from . import __version__, cleanup, cold, environment, reliability, research, validation
+from . import (
+    __version__,
+    cleanup,
+    cold,
+    environment,
+    reliability,
+    research,
+    storage,
+    validation,
+)
 from .adapters import fresh
 from .client import ClientMonitor, assess_run
 from .errorlog import ErrorLog
@@ -78,6 +87,13 @@ def save_series(out, meta):
             dict(run_id=meta["id"], engine=meta.get("engine", ""), **row)
             for row in JOB.series
         )
+    with JOB.lock:
+        meta["ycsb"] = {
+            stage: values
+            for stage, values in JOB.ycsb.items()
+            if stage != "calibration"
+        }
+        meta["result"]["storage"] = storage.snapshot(JOB, meta.get("test"))
     write_json(out / "run.json", meta)
 
 
@@ -451,6 +467,8 @@ def run(store, t, passwords=None):
                 ) = None
                 JOB.jmx = {}
                 JOB.client = None
+                JOB.ycsb = {}
+                JOB.space = {}
                 JOB.output = []
             JOB.say(
                 f"Run {index + 1}/{total} · {size} GB · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"
@@ -517,6 +535,8 @@ def attempts(store, t, passwords=None):
                         JOB.timer
                     ) = None
                     JOB.client = None
+                    JOB.ycsb = {}
+                    JOB.space = {}
                     JOB.output = []
                 JOB.say(
                     f"Load failed. Preserved {JOB.run_id}. Starting fresh attempt {index + 2}/3 · {t['load_threads']} Load threads."
@@ -545,6 +565,18 @@ def failed_operations(out, meta, nodes, container, marks):
         raise
     except Exception:
         JOB.say("Failure diagnostics incomplete. The measurements are preserved.")
+
+
+def retried_inserts(out, meta, nodes, container, marks):
+    """The dataset is complete, but the nodes stopped answering. Keep the evidence."""
+    if not meta["result"].get("phases", {}).get("load", {}).get("errors"):
+        return
+    try:
+        reliability.investigate(out, meta, nodes, container, marks, "load", None)
+    except Cancelled:
+        raise
+    except Exception:
+        JOB.say("Load diagnostics incomplete. The measurements are preserved.")
 
 
 def run_one(store, t, passwords=None):
@@ -681,6 +713,7 @@ def run_one(store, t, passwords=None):
                 active_phase = "load"
                 origin = measure_load(db, nodes, t, meta, out)
                 active_phase = None
+                retried_inserts(out, meta, nodes, db.container, marks)
                 if strict:
                     validation.coverage(out, meta, report, "load")
             else:

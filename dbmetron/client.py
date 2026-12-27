@@ -191,6 +191,11 @@ def assess(client, nodes, shared=False, target_pct=None):
         ]
         if high:
             busy.append(f"{name} ({', '.join(high)})")
+    stalls = [
+        f"{name} ({row['disk_stall_s']:.0f} s)"
+        for name, row in sorted(nodes.items())
+        if row.get("disk_stall_s")
+    ]
     measured = any(row.get("cpu_pct_mean") is not None for row in nodes.values())
     if shared:
         code = "shared"
@@ -228,6 +233,15 @@ def assess(client, nodes, shared=False, target_pct=None):
             "The YCSB machine had headroom, so it was probably not the limit. "
             "Enable SSH monitoring to see the load of the nodes."
         )
+    if stalls:
+        # Means over the phase hide a short stop, so it comes before any other finding.
+        rest = "" if code in ("open", "headroom") else " " + text
+        code = "stall"
+        text = (
+            f"The disk of a node was busy but completed almost no I/O: {', '.join(stalls)}. "
+            "This phase describes the stalled disk, not Cassandra. Check the kernel log of the node "
+            "(dmesg) for disk timeouts, fix the disk and repeat the run."
+        ) + rest
     if not shared and link is None:
         text += " The link speed of the YCSB machine is unknown, so its network limit was not checked."
     return dict(code=code, text=text)

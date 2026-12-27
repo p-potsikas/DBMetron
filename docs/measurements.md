@@ -54,6 +54,8 @@ A positive throughput target uses intended latency, measured from the scheduled 
 
 Each reporting window nominally covers five seconds. The summary includes boundary windows. For a sensitivity check, recompute summaries excluding rows with `boundary=1`. Intervals without a completed operation are kept with zero throughput. Version 0.19.0 and earlier omitted them in Load and in count-based runs. A short transition can finish between two reports, leaving no YCSB sample assigned to that phase.
 
+During Load, `errors` counts failed insert attempts, `operations` counts stored records and `error_pct` is the share of failed attempts among all attempts. Version 0.23.0 and later repeat a failed insert up to `test.load_retries` times, about 3 seconds apart. The interval rates and `ops_mean` include these waits. The insert latency covers each successful attempt on its own and excludes failed attempts and waits. The stock YCSB retry stores empty fields, because the first attempt consumes the generated values. The `dbmetron.Load` workload rewinds them before every attempt.
+
 In timed phases of `result.phases`, `ops_mean` and `ops_min` are the arithmetic mean and minimum of the interval rates. A completed run can contain failed operations. Check `errors` and `error_pct`, and `errors.log` for the details.
 
 **Reading p99.** The field `read_p99_median_ms` is the median of the interval read p99 values. The field `read_p99_worst_ms` is their maximum. The same rules apply to updates, inserts, scans and read-modify-write transactions. YCSB reports the read and update steps of a read-modify-write transaction alongside its combined latency. Count the transaction once when checking throughput. A scan is one operation regardless of the number of records it returns. For example, interval p99 values of 4, 7, and 19 ms produce a median of 7 ms and a maximum of 19 ms. Computing a percentile for the full phase requires raw observations or compatible histograms.
@@ -98,10 +100,28 @@ The collector reads cumulative Linux counters approximately every five seconds a
 | `rx_mbps`, `tx_mbps` | Decimal Mbit/s, calculated as `bytes × 8 / interval_s / 1,000,000` |
 | `container_cpu_cores` | Change in cgroup `usage_usec` divided by elapsed microseconds. A value of 1 represents one fully occupied core. |
 | `container_ram_mib` | Cgroup `memory.current` in MiB, including memory cache charged to the cgroup |
+| `disk_free_gb`, `disk_total_gb` | Free and total decimal GB of the filesystem that holds the Cassandra data. Several data disks are summed. Blank when the data directory was not found |
 
 Host counters include other processes. Interface traffic includes YCSB, SSH, and unrelated transfers. During a managed transition, `network_gb` and `network_mb_s` describe the joining node's RX or the leaving node's TX in decimal GB and MB/s. These values include traffic beyond Cassandra streaming.
 
 For each phase and node, `result.resources` contains time-weighted means, peaks, valid sample counts, and byte totals. A joining host is monitored before it joins. A departing host is monitored until the end of sampling. Check actual membership before aggregating hosts. When comparing hosts with different CPU counts, account for the number of logical processors represented by each host percentage.
+
+## Data and disk space
+
+The probe that already samples each node also reads the free space, using filesystem metadata only. It opens no extra connection and reads no files, so it also runs during the benchmark. `result.storage` keeps the values of the whole run.
+
+| Field | Meaning |
+| --- | --- |
+| `dataset.target_gb` | Configured dataset size |
+| `dataset.loaded_gb` | Records loaded in this run × 1,000 bytes. Null when an earlier dataset was reused |
+| `dataset.inserted_gb` | Successful inserts after Load × 1,000 bytes, including warmup. Counted from YCSB intervals, so a last partial interval can be missing |
+| `nodes.<name>.start` | Free bytes at the first sample of the run, after cleaning and calibration |
+| `nodes.<name>.free`, `lowest`, `total` | Last and lowest free bytes, and the size of the filesystem |
+| `nodes.<name>.data` | Last size of the live SSTables of the benchmark table over JMX. Excludes memtables and commit logs |
+
+Dataset sizes are logical, before replication and compression. The difference between `start` and `free` includes commit logs, compaction and any other process on the same disk. Runs from earlier versions do not have these fields.
+
+`ycsb` in `run.json` keeps the thread count, target rate, binding, Java heap and every property passed to each YCSB process, separately for `load`, `warmup` and `run`. With several dataset passes, `run` describes the last pass.
 
 ## YCSB machine
 
@@ -125,6 +145,7 @@ DBMetron samples the controller during Load and Run, also when SSH monitoring is
 | `target` | Neither side was near its limit and throughput reached at least 95% of the target rate |
 | `open` | Neither side was near its limit |
 | `headroom` | The YCSB machine had headroom and the nodes were not monitored |
+| `stall` | The disk of a node was at least 90% busy with fewer than 10 completed operations per second in at least one sample. `disk_stall_s` in `result.resources` holds the length. Repeat the run after fixing the disk |
 | `shared` | A node runs on the YCSB machine, so the limits cannot be separated |
 
 The threshold is a screening rule. A mean can hide short peaks and a single saturated thread, and a network path can be slower than the local link. Confirm a suspected client limit by repeating the run with a second client machine.
