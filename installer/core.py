@@ -101,7 +101,7 @@ def find_java(previous):
 def python_ready(venv):
     if not venv or not (Path(venv) / "bin/python").exists():
         return False
-    code = """import sys,flask,cassandra.cluster,paramiko,yaml,xlsxwriter
+    code = """import sys,flask,cassandra.cluster,paramiko,yaml,xlsxwriter,psutil
 from importlib.metadata import version
 assert (3,10) <= sys.version_info[:2] <= (3,13)
 for pin in sys.argv[1:]:
@@ -281,7 +281,7 @@ def prepare(folder, cfg, log):
         )
         log(
             25,
-            "Installing Flask, Paramiko, PyYAML, XlsxWriter and the Cassandra driver from PyPI.",
+            "Installing Flask, Paramiko, PyYAML, XlsxWriter, psutil and the Cassandra driver from PyPI.",
         )
         run(
             [

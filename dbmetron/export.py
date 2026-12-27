@@ -7,7 +7,7 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 
 from xlsxwriter import Workbook
 
-from . import diagnostics, metrics, research
+from . import client, diagnostics, metrics, research
 from .settings import LabError, read_json
 from .workloads import ycsb
 from .workloads.mix import OPERATIONS, PRESETS
@@ -511,6 +511,31 @@ def diagnostic_rows(items):
                         ]
 
 
+def client_rows(items):
+    """CPU and network of the machine that ran YCSB, with the assessment of each phase."""
+    for ref, rid, _, meta in items:
+        for phase, stats in meta.get("result", {}).get("client", {}).items():
+            yield [
+                ref,
+                rid,
+                phase,
+                *(stats.get(k) for k in CLIENT_FIELDS),
+                stats.get("assessment", {}).get("text"),
+            ]
+
+
+CLIENT_FIELDS = (
+    "interface",
+    "samples",
+    "seconds",
+    "logical_cpus",
+    *[f"{key}_{stat}" for key in client.RATES for stat in ("mean", "peak")],
+    "link_mbps",
+    "rx_bytes",
+    "tx_bytes",
+)
+
+
 def write_sheets(book, items, view):
     heading = book.add_format(
         {
@@ -591,6 +616,16 @@ def write_sheets(book, items, view):
             diagnostic_rows(items),
         )
     )
+    if any(m.get("result", {}).get("client") for _, _, _, m in items):
+        keys = [k for k in client.COLUMNS if k != "run_id"]
+        tabs.append(
+            (
+                "YCSB machine",
+                ["Phase", *CLIENT_FIELDS, "Assessment"],
+                client_rows(items),
+            )
+        )
+        tabs.append(("YCSB machine samples", keys, samples(items, "client.csv", keys)))
     for title, keys, rows in tabs:
         headers = keys if title == "Repetitions" else ["Run", "Run ID", *keys]
         index = 0
