@@ -3251,6 +3251,8 @@ function monitor() {
   renderProgress();
   renderCalibration();
   clientPanel();
+  storagePanel();
+  ycsbPanel();
   hostCards();
   renderLiveJmx();
   const resourcesOnly = !!job.kind || !job.series.length;
@@ -3574,7 +3576,7 @@ function historyItem(m) {
         summary,
       ) +
       '<p class="mut">Latency is in milliseconds. Each phase shows the median and maximum of its interval p99 values. Intervals belong to the phase in which they end.</p>';
-  html += clientReport(r);
+  html += storageReport(r.storage) + ycsbReport(m) + clientReport(r);
   if (data.length)
     html +=
       "<h3>Average resource usage by node</h3>" +

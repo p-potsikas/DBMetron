@@ -42,6 +42,116 @@ def get_group(container):
         return None
 
 
+def mount_source(container, target):
+    """Host path behind a directory of a container."""
+    try:
+        info = subprocess.check_output(
+            ["docker", "inspect", "-f", "{{json .Mounts}}", container],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        )
+        mounts = [
+            (m["Destination"].rstrip("/"), m["Source"])
+            for m in json.loads(info) or []
+            if (target + "/").startswith(m["Destination"].rstrip("/") + "/")
+        ]
+        if mounts:
+            inside, source = max(mounts, key=lambda m: len(m[0]))
+            return source + target[len(inside) :]
+        # Without a volume, the data is in Docker's own directory.
+        return subprocess.check_output(
+            ["docker", "info", "-f", "{{.DockerRootDir}}"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def configured_dirs():
+    """Data directories of a Cassandra that runs without Docker."""
+    try:
+        text = Path("/etc/cassandra/cassandra.yaml").read_text()
+        block = re.search(
+            r"^data_file_directories:[^\n]*\n((?:[ \t]*(?:#[^\n]*|-[^\n]*)?\n)*)",
+            text + "\n",
+            re.M,
+        )
+        found = re.findall(
+            r"^[ \t]*-[ \t]*[\"']?(/[^\"'\s#]*)", block[1] if block else "", re.M
+        )
+        if found:
+            return found
+    except (OSError, UnicodeDecodeError):
+        pass
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            args = path.read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if "org.apache.cassandra.service.CassandraDaemon" in args:
+            for arg in args:
+                if arg.startswith("-Dcassandra.storagedir="):
+                    # A tarball starts with a path relative to its own directory.
+                    return [os.path.join(path.parent / "cwd", arg.partition("=")[2])]
+    return ["/var/lib/cassandra"]
+
+
+def filesystem(path):
+    """Mount point of a path. Its size is readable even if the directory itself is not."""
+    best = "/"
+    for line in Path("/proc/self/mounts").read_text().splitlines():
+        mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split(" ")[1])
+        if len(mount) > len(best) and (path + "/").startswith(mount + "/"):
+            best = mount
+    return best
+
+
+def data_volumes(container):
+    """One path per filesystem that holds Cassandra data, found once per connection."""
+    marker = Path("/etc/dbmetron-cassandra-container")
+    try:
+        if not container and marker.is_file():
+            container = marker.read_text().strip()
+        if container:
+            source = mount_source(container, "/var/lib/cassandra/data")
+            dirs = [source] if source else []
+        else:
+            dirs = configured_dirs()
+        volumes = {}
+        for path in dirs:
+            real = os.path.realpath(path)
+            # A missing directory says nothing about where the data is.
+            try:
+                os.stat(real)
+            except PermissionError:
+                pass
+            except OSError:
+                continue
+            mount = filesystem(real)
+            volumes[mount] = mount
+        return sorted(volumes)
+    except (OSError, IndexError, UnicodeDecodeError):
+        return []
+
+
+def space(volumes):
+    """Free and total bytes from filesystem metadata. Reads no files."""
+    try:
+        stats = [os.statvfs(path) for path in volumes]
+    except OSError:
+        return None
+    if not stats:
+        return None
+    return dict(
+        free=sum(s.f_bavail * s.f_frsize for s in stats),
+        total=sum(s.f_blocks * s.f_frsize for s in stats),
+        path=" ".join(volumes),
+    )
+
+
 def counters(nic, group):
     with open("/proc/stat") as f:
         cpu = [int(i) for i in f.readline().split()[1:9]]
@@ -250,13 +360,15 @@ done
 def main(ip, container, keyspace="", code=""):
     nic = interface(ip)
     group = get_group(container)
+    volumes = data_volumes(container)
     stats = Jmx(container, keyspace, code)
     try:
         for _ in sys.stdin:
             if group is None or not group.is_dir():
                 group = get_group(container)
             extra = stats.read()
-            print(json.dumps(dict(counters(nic, group), jmx=extra)), flush=True)
+            sample = dict(counters(nic, group), jmx=extra, space=space(volumes))
+            print(json.dumps(sample), flush=True)
     finally:
         stats.close()
 

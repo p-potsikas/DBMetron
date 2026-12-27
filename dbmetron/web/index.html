@@ -12,6 +12,7 @@
     <script defer src="/assets/study.js"></script>
     <script defer src="/assets/results.js"></script>
     <script defer src="/assets/profiles.js"></script>
+    <script defer src="/assets/storage.js"></script>
     <script defer src="/assets/app.js"></script>
   </head>
   <body>
@@ -677,6 +678,22 @@
             ><a href="#setup">Configure nodes →</a>
           </div>
         </section>
+        <div class="pair">
+          <section id="storagePanel" hidden>
+            <div class="section-title">
+              <h2>Data and disk space</h2>
+              <span class="mut" id="storageInfo"></span>
+            </div>
+            <div id="storageBody"></div>
+          </section>
+          <section id="ycsbPanel" hidden>
+            <div class="section-title">
+              <h2>YCSB settings</h2>
+              <span class="mut" id="ycsbInfo"></span>
+            </div>
+            <div id="ycsbBody"></div>
+          </section>
+        </div>
         <div class="tiles" id="kpis"></div>
         <details class="glossary"></details>
         <section id="performance">

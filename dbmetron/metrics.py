@@ -13,7 +13,7 @@ import zipfile
 from collections import defaultdict, deque
 from pathlib import Path
 
-from . import access
+from . import access, storage
 from .job import JOB
 from .remote import ssh_args
 from .settings import INTERVAL
@@ -64,6 +64,8 @@ EXTRA = (
     "compacted_mib",
     *HEAP,
 )
+# Gauges of the data filesystem. A mean has no meaning here, the last value does.
+SPACE = ("disk_free_gb", "disk_total_gb")
 TOTALS = ("gc_count", "gc_ms", "compactions", "compacted_mib")
 COLUMNS = (
     "run_id",
@@ -76,6 +78,7 @@ COLUMNS = (
     "interval_s",
     *METRICS,
     *EXTRA,
+    *SPACE,
     "devices",
     "rx_bytes",
     "tx_bytes",
@@ -147,6 +150,9 @@ def delta(a, b):
         row["storage_ram_pct"] = round(
             100 * now["storage_bytes"] / (b["total"] * 1024), 6
         )
+    if b.get("space"):
+        for key, field in zip(SPACE, ("free", "total")):
+            row[key] = round(b["space"][field] / 1e9, 6)
     if "pending_compactions" in now:
         row["pending_compactions"] = now["pending_compactions"]
     if b.get("cg"):
@@ -172,7 +178,7 @@ def summarize(rows):
         for key in TOTALS:
             if all(key in r for r in group):
                 stats[key + "_total"] = round(sum(r[key] for r in group), 6)
-        for key in ("storage_mib", "storage_ram_pct"):
+        for key in ("storage_mib", "storage_ram_pct", *SPACE):
             if key in group[-1]:
                 stats[key + "_end"] = group[-1][key]
         for key in METRICS + EXTRA:
@@ -372,6 +378,7 @@ class Monitor:
                 try:
                     stream = Stream(node, self.container)
                     prev = stream.sample()
+                    self.keep_space(name, prev)
                     if lost is not None:
                         self.restored(name, time.monotonic() - lost)
                         lost = None
@@ -402,6 +409,11 @@ class Monitor:
             ready.set()
             if stream:
                 stream.close()
+
+    def keep_space(self, name, sample):
+        with JOB.lock:
+            if self.run_id == JOB.run_id:
+                storage.keep(JOB, name, sample)
 
     def report_loss(self, name, error, retry):
         text = str(error) or type(error).__name__
@@ -446,6 +458,7 @@ class Monitor:
                     next_phase = phase
                 now = stream.sample()
                 elapsed = time.monotonic() - self.origin
+                self.keep_space(name, now)
                 # Ignore nearly simultaneous samples at a phase boundary.
                 if now["at"] - prev["at"] >= 0.05:
                     row = dict(

@@ -3,7 +3,7 @@
 import time
 from datetime import datetime
 
-from . import __version__, environment
+from . import __version__, environment, storage
 from .errorlog import ErrorLog
 from .experiment import utc
 from .job import JOB, Cancelled
@@ -123,6 +123,8 @@ def run(store, nodes, duration=None):
             meta["result"].update(
                 resources=resources, monitor_warnings=monitor.warnings
             )
+            with JOB.lock:
+                meta["result"]["storage"] = storage.snapshot(JOB)
             meta["elapsed_s"] = round(time.monotonic() - origin, 3)
             for n in nodes:
                 name = n["name"]

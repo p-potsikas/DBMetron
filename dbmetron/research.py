@@ -248,6 +248,7 @@ HOST_MEASURES = (
     "tx_mbps_mean",
     "storage_mib_end",
     "storage_ram_pct_end",
+    "disk_free_gb_end",
     *[name + "_mean" for name in EXTRA if name not in TOTALS],
     *[name + "_total" for name in TOTALS],
 )

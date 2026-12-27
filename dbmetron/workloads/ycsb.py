@@ -209,6 +209,38 @@ def recover_p95(db, folder, rows, intended):
         JOB.say("Some interval p95 values are unavailable. Review the YCSB log.")
 
 
+def describe(db, args, properties, threads, t, load, calibration):
+    """Keep the settings that this process really gets, for the Monitor and run.json."""
+    stage = (
+        "calibration"
+        if calibration
+        else "load"
+        if load
+        else "warmup"
+        if JOB.phase == "warmup"
+        else "run"
+    )
+    with JOB.lock:
+        JOB.ycsb = {
+            **{k: v for k, v in JOB.ycsb.items() if k != stage},
+            stage: dict(
+                threads=threads,
+                target=0 if load else t["target"],
+                binding=db.binding,
+                workload=next(
+                    a.partition("=")[2] for a in args if a.startswith("workload=")
+                ),
+                java_heap=next(a[4:] for a in args if a.startswith("-Xmx")),
+                properties={
+                    k: v
+                    for k, v in properties.items()
+                    # A temporary folder of this controller, not a workload setting.
+                    if k != "hdrhistogram.output.path"
+                },
+            ),
+        }
+
+
 def spawn(db, nodes, t, load=False, *, calibration=None):
     threads = t["load_threads"] if load else t["threads"]
     coverage = t.get("size_protocol") == "coverage" and not calibration
@@ -280,6 +312,7 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
             properties["dbmetron.keyspaceoperations"] = calibration["records"]
     for key, value in properties.items():
         args.extend(["-p", f"{key}={value}"])
+    describe(db, args, properties, threads, t, load, calibration)
     process = subprocess.Popen(
         args,
         stdout=subprocess.PIPE,

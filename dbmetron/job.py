@@ -30,6 +30,8 @@ class Job:
         self.errorlog = None
         self.client = None  # Live CPU and network of this machine.
         self.ycsb_pid = None
+        self.ycsb = {}  # Settings of each YCSB process, by stage.
+        self.space = {}  # Disk space of each node since the start of the run.
 
     def step(self, title, start, end, total=None, unit=""):
         if self.timer:
@@ -105,6 +107,8 @@ class Job:
             self.errorlog = None
             self.client = None
             self.ycsb_pid = None
+            self.ycsb = {}
+            self.space = {}
 
             def run():
                 status = "error"

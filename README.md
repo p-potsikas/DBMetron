@@ -239,6 +239,8 @@ A candidate means a signal occurred disproportionately often during slow interva
 
 ### Client or Cassandra limit
 
+**Monitor → Data and disk space** shows how many GB YCSB has created, and for each node the free space at the start, the free space now and the size of the Cassandra data. It updates every 5 seconds, also during the benchmark. The free space needs SSH monitoring. **Monitor → YCSB settings** shows the settings of the running YCSB process, with every property under **All YCSB properties**. Both are saved with the run, shown in **Results** and exported to the **Storage** and **YCSB settings** sheets in Excel. See the [definitions](docs/measurements.md#data-and-disk-space).
+
 During Load and Run, DBMetron also records the CPU and network of the machine that runs YCSB. SSH monitoring is not needed for this. **Monitor → YCSB machine** shows the live usage and states whether the client, the nodes, the target rate or none of them was near a limit in the last minute. **Results** keeps the same assessment for each phase, and the Excel export adds the **YCSB machine** sheets. If the YCSB machine was near its limit, do not attribute the throughput to Cassandra. See the [rules](docs/measurements.md#ycsb-machine).
 
 ### Adjust the heap on one node

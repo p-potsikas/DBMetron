@@ -122,6 +122,8 @@ def summaries(items):
         "devices",
         "storage_mib_end",
         "storage_ram_pct_end",
+        "disk_free_gb_end",
+        "disk_total_gb_end",
         *[key + "_total" for key in metrics.TOTALS],
     ]
     for ref, rid, _, m in items:
@@ -536,6 +538,33 @@ CLIENT_FIELDS = (
 )
 
 
+def storage_rows(items):
+    for ref, rid, _, m in items:
+        found = m.get("result", {}).get("storage") or {}
+        if not found:
+            continue
+        data = found.get("dataset") or {}
+        nodes = {
+            n["name"]: n.get("ip")
+            for n in [*m.get("nodes", []), m.get("peer") or {}]
+            if n.get("name")
+        }
+        sizes = [data.get(k) for k in ("target_gb", "loaded_gb", "inserted_gb")]
+        for name, row in (found.get("nodes") or {"": {}}).items():
+            yield [
+                ref,
+                rid,
+                *sizes,
+                name or None,
+                nodes.get(name),
+                *(
+                    None if row.get(k) is None else round(row[k] / 1e9, 6)
+                    for k in ("start", "free", "lowest", "total", "data")
+                ),
+                row.get("path"),
+            ]
+
+
 def write_sheets(book, items, view):
     heading = book.add_format(
         {
@@ -592,6 +621,40 @@ def write_sheets(book, items, view):
                 rows,
             )
         )
+    tabs.append(
+        (
+            "Storage",
+            [
+                "Dataset (GB)",
+                "Loaded in this run (GB)",
+                "Inserted during Run (GB)",
+                "Node",
+                "IP",
+                "Free at start (GB)",
+                "Free at end (GB)",
+                "Lowest free (GB)",
+                "Disk size (GB)",
+                "Cassandra data on disk (GB)",
+                "Filesystem",
+            ],
+            storage_rows(items),
+        )
+    )
+    tabs.append(
+        (
+            "YCSB settings",
+            ["Stage", "Setting", "Value"],
+            (
+                [ref, rid, stage, key, value]
+                for ref, rid, _, m in items
+                for stage, info in (m.get("ycsb") or {}).items()
+                for key, value in (
+                    *((k, v) for k, v in info.items() if k != "properties"),
+                    *info["properties"].items(),
+                )
+            ),
+        )
+    )
     tabs.append(
         (
             "Bottleneck evidence",
@@ -696,6 +759,7 @@ def size_charts(book, studies, heading):
         "disk_write_mb_s_mean": "Disk write (MB/s)",
         "storage_mib_end": "Live SSTables (MiB)",
         "storage_ram_pct_end": "SSTables / RAM (%)",
+        "disk_free_gb_end": "Free disk (GB)",
         "compactions_total": "Compaction tasks",
         "compacted_mib_total": "Compacted (MiB)",
         "pending_compactions_mean": "Pending compactions",

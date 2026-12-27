@@ -23,6 +23,7 @@ from . import (
     profiles,
     recording,
     research,
+    storage,
 )
 from .adapters import ADAPTERS, DEFAULT, IP_ADAPTERS, fresh
 from .connections import IPStore
@@ -514,6 +515,8 @@ def create_app(root=DATA):
                 hosts=JOB.hosts.copy() if visible else {},
                 errors=JOB.errors.copy() if visible else {},
                 client=client.live(JOB) if visible else None,
+                ycsb=JOB.ycsb.copy() if visible else {},
+                storage=storage.snapshot(JOB, test) if visible else None,
                 trends={key: list(rows) for key, rows in JOB.trends.items()}
                 if visible
                 else {},
