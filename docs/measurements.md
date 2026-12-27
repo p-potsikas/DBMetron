@@ -22,8 +22,8 @@ Early termination can leave partial files. Verify `complete`, operation errors, 
 
 Check `connection_mode`, `measurement.host_monitoring`, `nodes`, and `test` in the run metadata. A missing measurement is an unknown value. Treating it as zero would bias the results.
 
-- **Connect by IP** (`ip`). The controller verifies node identities over CQL. A fresh load creates a separate keyspace whose name appears in `test.keyspace`. The adapter leaves flushing, compaction, cleanup, and membership changes to the cluster operator. Allow enough warmup time for the test conditions. If SSH monitoring is off, the run contains YCSB metrics only. If enabled, SSH collects Linux host counters for each declared address.
-- **Manage with Docker** (`managed`). The controller manages Cassandra through SSH and Docker. A fresh load replaces the `ycsb` keyspace. Host monitoring runs throughout the measurement period. Container statistics require readable cgroup v2 counters and an active container.
+- **Connect by IP** (`ip`). The controller verifies node identities over CQL. A run deletes all non-system keyspaces and creates a new one whose name appears in `test.keyspace`. The adapter leaves flushing, compaction, cleanup, and membership changes to the cluster operator. Allow enough warmup time for the test conditions. If SSH monitoring is off, the run contains YCSB metrics only. If enabled, SSH collects Linux host counters for each declared address.
+- **Manage with Docker** (`managed`). The controller manages Cassandra through SSH and Docker. A run deletes all non-system keyspaces and creates `ycsb`. Host monitoring runs throughout the measurement period. Container statistics require readable cgroup v2 counters and an active container.
 
 The browser is outside the measurement path. Keep the controller's capacity and network location consistent across runs. For independent host measurements, use one database node per physical or virtual host.
 

@@ -1,4 +1,4 @@
-"""Cassandra data reset scoped to datasets that DBMetron created."""
+"""Cassandra data reset. Removes every confirmed keyspace except Cassandra's own."""
 
 import re
 
@@ -7,9 +7,7 @@ from ..settings import LabError, read_json, write_json
 from .cassandra_ip import session, snapshot_option
 
 NAME = re.compile(r"dbmetron_[a-f0-9]{16}")
-TRIAL = re.compile(r"dbmetron_tune_[a-f0-9]{20}")
-TRIAL_TABLE = re.compile(r"research_data|trial_\d+_\d+|stability_\d+")
-COLUMNS = {"y_id", *(f"field{i}" for i in range(10))}
+KEYSPACE = re.compile(r"[A-Za-z0-9_]{1,222}")
 LEDGER = "datasets.json"
 
 
@@ -49,12 +47,10 @@ def preserve(store):
         write_json(path, tracked(store))
 
 
-def generated(store, name):
-    """Accept only complete names that this tool generates, never a bare prefix."""
-    return bool(
-        NAME.fullmatch(name)
-        or TRIAL.fullmatch(name)
-        or (store.mode == "managed" and name == "ycsb")
+def removable(name):
+    """The cluster cannot run without its system keyspaces. Everything else is data."""
+    return bool(KEYSPACE.fullmatch(name)) and not re.match(
+        r"system(_|$)", name, re.IGNORECASE
     )
 
 
@@ -71,25 +67,18 @@ def owned(store):
 
 
 def review(store):
-    """Add datasets still on the cluster that this controller has no record of."""
+    """Add every other keyspace that takes up space on the cluster."""
     result = owned(store)
     if not result["nodes"]:
         return result
     node = {"port": 9042, **store.node(store.state()["active"][0])}
-    ledger = {} if store.mode == "managed" else tracked(store)
     with session(node) as conn:
-        for row in conn.execute("SELECT keyspace_name FROM system_schema.keyspaces"):
-            name = row.keyspace_name
-            if name in result["keyspaces"] or not generated(store, name):
-                continue
-            try:
-                found = verify(conn, name, ledger.get(name, {}).get("table_id"))
-            except LabError as exc:
-                JOB.say(str(exc))
-                continue
-            if found is not None:
-                result["keyspaces"].append(name)
-    result["keyspaces"].sort()
+        live = {
+            r.keyspace_name
+            for r in conn.execute("SELECT keyspace_name FROM system_schema.keyspaces")
+            if removable(r.keyspace_name)
+        }
+    result["keyspaces"] = sorted(live | set(result["keyspaces"]))
     return result
 
 
@@ -102,7 +91,7 @@ def approved(store, reset):
     return (
         reset["nodes"] == mine["nodes"]
         and isinstance(names, list)
-        and all(isinstance(n, str) and generated(store, n) for n in names)
+        and all(isinstance(n, str) and removable(n) for n in names)
         and len(set(names)) == len(names)
         and set(mine["keyspaces"]) <= set(names)
     )
@@ -129,45 +118,20 @@ def remember(store, nodes, name):
     write_json(store.home / LEDGER, ledger)
 
 
-def verify(conn, name, expected):
-    """Return the tables of a benchmark keyspace, or None if it does not exist."""
+def tables(conn, name):
+    """Return table names with their IDs, or None if the keyspace does not exist."""
     if not conn.execute(
         "SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name=%s",
         (name,),
     ).one():
         return None
-    tables = list(
-        conn.execute(
+    return {
+        r.table_name: str(r.id)
+        for r in conn.execute(
             "SELECT table_name,id FROM system_schema.tables WHERE keyspace_name=%s",
             (name,),
         )
-    )
-    names = [t.table_name for t in tables]
-    # An interrupted run can leave a keyspace without a table.
-    known = (
-        all(TRIAL_TABLE.fullmatch(n) for n in names)
-        if TRIAL.fullmatch(name)
-        else names in ([], ["usertable"])
-    )
-    if not known or (expected and [str(t.id) for t in tables] != [expected]):
-        raise LabError(
-            f"{name} has an unexpected table or identity. Review it manually."
-        )
-    columns = {n: set() for n in names}
-    for r in conn.execute(
-        "SELECT table_name,column_name FROM system_schema.columns WHERE keyspace_name=%s",
-        (name,),
-    ):
-        columns.setdefault(r.table_name, set()).add(r.column_name)
-    if any(found != COLUMNS for found in columns.values()):
-        raise LabError(f"Unexpected columns in {name}. Review it manually.")
-    for kind in ("views", "types", "functions", "aggregates", "indexes"):
-        if conn.execute(
-            f"SELECT keyspace_name FROM system_schema.{kind} WHERE keyspace_name=%s LIMIT 1",
-            (name,),
-        ).one():
-            raise LabError(f"Unexpected {kind} in {name}. Review it manually.")
-    return names
+    }
 
 
 def reset(store, nodes, selection, retry_id=None):
@@ -186,23 +150,25 @@ def reset(store, nodes, selection, retry_id=None):
                 and ledger.get(name, {}).get("table_id") != retry_id
             ):
                 raise LabError("The failed Load no longer owns this table.")
-            tables = verify(
-                conn, name, retry_id or ledger.get(name, {}).get("table_id")
-            )
-            if tables is not None:
-                current[name] = tables
+            found = tables(conn, name)
+            if retry_id and found is not None and found != {"usertable": retry_id}:
+                raise LabError(
+                    f"{name} has an unexpected table or identity. Review it manually."
+                )
+            if found is not None:
+                current[name] = found
         JOB.checkpoint()
         store.update(dataset=None)
         clean = bool(current) and snapshot_option(conn)
-        for name, tables in current.items():
+        for name, found in current.items():
             JOB.checkpoint()
-            JOB.say("Removing previous benchmark data • " + name)
-            for table in tables if clean else ():
+            JOB.say("Removing keyspace • " + name)
+            for table in found if clean else ():
                 conn.execute(
-                    f"ALTER TABLE {name}.{table} WITH allow_auto_snapshot = false",
+                    f'ALTER TABLE "{name}"."{table}" WITH allow_auto_snapshot = false',
                     timeout=120,
                 )
-            conn.execute(f"DROP KEYSPACE {name}", timeout=120)
+            conn.execute(f'DROP KEYSPACE "{name}"', timeout=120)
         if not managed:
             for name in selection["keyspaces"]:
                 ledger.pop(name, None)

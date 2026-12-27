@@ -128,7 +128,7 @@ The controller runs one job at a time. Standalone recordings and managed joins u
 | Node access | CQL, plus optional SSH | SSH with Docker access and CQL |
 | Resource measurements | Host CPU, RAM, and network with SSH | Host metrics and available cgroup v2 container metrics |
 | Cluster operations | Fixed topology | Start, stop, add, remove, and wipe |
-| Fresh data load | Removes confirmed, tracked datasets and creates a new `dbmetron_<id>` keyspace | Replaces the `ycsb` keyspace and attempts to clear its snapshots |
+| Fresh data load | Deletes all non-system keyspaces and snapshots after confirmation, then creates a new `dbmetron_<id>` keyspace | Deletes all non-system keyspaces and snapshots after confirmation, then creates `ycsb` |
 
 The modes keep separate configurations and share one run history. The [Docker lab](#docker-lab) instructions cover managed clusters and topology changes.
 
@@ -433,16 +433,16 @@ Allow extra disk space for inserts. The initial dataset size excludes records ad
 
 Cassandra settings include replication factor, consistency (`ONE`, `QUORUM`, or `ALL`), and optional LZ4 compression. Each record contains ten 100-byte fields. Keys, metadata, replication, compaction, and compression affect actual disk usage.
 
-Every **Run experiment** starts with a clean benchmark dataset. The controller verifies cluster identity and requires confirmation before removing data. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset. Check the recorded keyspace in `run.json`.
+Every **Run experiment** first deletes all data in Cassandra to free disk space on every node. This includes keyspaces that DBMetron did not create. The confirmation lists every keyspace and marks those. Even workload C needs an initial insert phase. A cancelled job can leave a partial dataset, which the next run removes.
 
-- **IP mode** tracks benchmark keyspaces for the exact set of registered Cassandra host IDs. DBMetron recognizes successful legacy runs and the saved dataset, then records new table IDs in `datasets.json`. It checks schema and available identity information before removal. Before each run it also looks for benchmark and calibration keyspaces that it has no record of, for example after a crash or a run from another controller. These must have a complete generated name (`dbmetron_` plus 16 or `dbmetron_tune_` plus 20 hexadecimal digits) and the exact benchmark schema. They appear in the confirmation list. A matching name prefix alone never authorizes deletion.
-- **Managed Docker** reserves `ycsb` for the experiment. After confirming removal, DBMetron checks the schema, drops that keyspace if present and clears its snapshots. Leftover calibration keyspaces are handled as in IP mode.
-- **Every node is checked** after the removal and before calibration or Load, in every run of a series. DBMetron waits until the node no longer lists the removed keyspaces, clears snapshots of earlier DBMetron datasets with nodetool over SSH, and reads the snapshot list again. The outcome per node is in `clean_start` in `run.json` and under **Clean start** in Results. A node that still lists a removed keyspace stops the run. Snapshots that cannot be cleared, for example without SSH, are reported. Strict Research Mode stops instead.
-- **Clean on request:** in **Infrastructure**, select **Check monitoring**, then **Clean data** under **Actions**. Dropping a keyspace affects the whole cluster, so the action always covers all nodes. It lists the keyspaces and old snapshots before you confirm. Saved results are not affected.
+- **Removed:** every keyspace except Cassandra's own (`system` and names that start with `system_`), and all snapshots on every registered node. Roles and passwords in `system_auth` stay. The controller verifies the cluster identity first and never drops a keyspace that was not in the confirmed list.
+- **Every node is checked** before calibration or Load, in every run of a series. DBMetron waits until the node no longer lists the removed keyspaces, clears its snapshots with nodetool over SSH, and reads the snapshot list again. The outcome per node is in `clean_start` in `run.json` and under **Clean start** in Results. A node that still lists a removed keyspace stops the run. Data that remains, for example snapshots without SSH or a keyspace created after the confirmation, is reported. Strict Research Mode stops instead.
+- **Clean on request:** in **Infrastructure**, select **Check monitoring**, then **Clean data** under **Actions**. Dropping a keyspace affects the whole cluster, so the action always covers all nodes. It lists the keyspaces and snapshots before you confirm. Saved results are not affected.
+- **Load retries** only remove the dataset of the failed attempt, after checking its table identity.
 - **Run calibration only** leaves the experiment dataset in place. Host recordings and node joins do not run calibration or reset the dataset.
 
 > [!WARNING]
-> Use a dedicated test cluster. Removal is permanent and can precede a failed calibration. Back up data you need before confirming. Other keyspaces, empty table directories and operating system caches remain. Avoid sharing one cluster between controllers, because each run removes the benchmark data of the others after confirmation. A fresh dataset does not guarantee an empty disk or cold caches.
+> Use a dedicated test cluster. Every run deletes all data in it, permanently, even if the run fails later. Back up data you need before confirming. Empty table directories, commit logs and operating system caches can remain. A fresh dataset does not guarantee cold caches.
 
 ## Automatic thread calibration
 
@@ -485,7 +485,7 @@ Enabled by default in the dashboard. The regular five samples rank the candidate
 
 ### Disk space and Load recovery
 
-1. Use **Infrastructure → Verify all metrics** to inspect free space on the Cassandra data filesystem. The local JMX helper discovers the configured data directories on each node. A preflight before each reset compares the least available data filesystem per node with twice the logical volume multiplied by the replication factor and divided by node count. The estimate assumes even placement and reserves room for compaction. Snapshots, commit logs, index growth and placement skew may require more space.
+1. Use **Infrastructure → Verify all metrics** to inspect free space on the Cassandra data filesystem. The local JMX helper discovers the configured data directories on each node. After cleaning, a preflight compares the least available data filesystem per node with twice the logical volume multiplied by the replication factor and divided by node count. The estimate assumes even placement and reserves room for compaction. Snapshots, commit logs, index growth and placement skew may require more space.
 2. **Low** stops the attempt before the next write stage. **Watch** signals a larger possible calibration footprint. DBMetron accounts for accumulated trial writes, rechecks if the budget would be exceeded and checks again after calibration. **Unknown** appears when SSH, local JMX or filesystem access is unavailable. Strict mode stops on unknown capacity. Standard mode warns and permits CQL-only use.
 3. **Experiment → Start conditions → Automatic Load Recovery** is off by default. Enabling it authorizes up to two new attempts after partial YCSB insert failures. For example, a failed Load with 128 threads can retry at 64 and then 32. Each retry confirms dataset ownership and table identity, removes only the incomplete benchmark dataset, and loads from the beginning. No in-place resume or change to Benchmark threads is performed. A reduced count applies to that run only. The next run in the series starts again with the planned count, and may need its own retry. Series statistics exclude Load measurements taken with a reduced count. API clients must set both `load_recovery` and `confirm_recovery` to true.
 4. Each attempt keeps its own ID, logs, metrics and outcome. The next attempt records `test.retry_of`. Cancellation, Run failures, no confirmed inserts, changed ownership, known storage failures, out-of-memory events and non-timeout driver errors other than overload stop recovery. Strict mode disables it. Failed attempts are excluded from completed-run summaries.
@@ -626,7 +626,7 @@ For research comparisons, hold the controller location, dataset policy, workload
 Use this mode when DBMetron should create and manage Cassandra containers on dedicated hosts. **Skip the node setup script for an existing Cassandra deployment.**
 
 > [!WARNING]
-> The node installer grants Docker group membership, enables services, disables swap until reboot, and sets `vm.max_map_count=1048575`. Managed startup can replace a container named `cassbench`. A fresh benchmark load drops the `ycsb` keyspace and attempts to clear its snapshots. Wiping a node permanently deletes the contents of its `<data_dir>/cassbench` directory.
+> The node installer grants Docker group membership, enables services, disables swap until reboot, and sets `vm.max_map_count=1048575`. Managed startup can replace a container named `cassbench`. A benchmark run deletes all non-system keyspaces and all snapshots. Wiping a node permanently deletes the contents of its `<data_dir>/cassbench` directory.
 
 1. On each dedicated Ubuntu host, verify the intended storage mount. Copy `setup-node.sh` to that host and run it as the account that will manage Docker. Substitute your actual data directory for `/data`.
 

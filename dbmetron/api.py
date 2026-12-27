@@ -335,7 +335,7 @@ def create_app(root=DATA):
                 raise LabError("Review and confirm the exact nodes and keyspaces.")
             JOB.start(
                 s.job_key,
-                "Clean benchmark data",
+                "Clean all data",
                 cleanup.run,
                 s,
                 nodes,

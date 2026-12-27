@@ -801,28 +801,10 @@ def admin_tool(ident, *command, timeout=20):
     raise Refused("nodetool was not found on this node.")
 
 
-SNAPSHOT_OWNER = r"dbmetron_[a-f0-9]{16}|dbmetron_tune_[a-f0-9]{20}"
-
-
 def clear_snapshots(ident, name, params):
-    """Remove snapshots of generated benchmark keyspaces only."""
-    names = params["keyspaces"]
-    require(
-        isinstance(names, list)
-        and names
-        and all(isinstance(n, str) and re.fullmatch(SNAPSHOT_OWNER, n) for n in names),
-        "Only snapshots of DBMetron keyspaces can be removed.",
-    )
+    """Remove all snapshots on this node, including those of dropped tables."""
     check_host(ident, params["expected_host_id"])
-    for start in range(0, len(names), 50):
-        admin_tool(
-            ident,
-            "clearsnapshot",
-            "--all",
-            "--",
-            *names[start : start + 50],
-            timeout=600,
-        )
+    admin_tool(ident, "clearsnapshot", "--all", timeout=600)
     return dict(target=name)
 
 

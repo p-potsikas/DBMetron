@@ -132,8 +132,6 @@ def execute(node, mode, row, action, args):
     params = dict(action=action, kind=kind)
     if args.get("expected_host_id"):
         params["expected_host_id"] = args["expected_host_id"]
-    if action == "clear_snapshots":
-        params["keyspaces"] = args["keyspaces"]
     if not row["python"]:
         raise LabError(
             "Install Python 3 under SSH monitoring setup and check this node again."

@@ -122,7 +122,7 @@ class Cassandra(Adapter):
     seed = True
     supports_join = True
     summary = "Wide-column database · Cassandra 5.0.x"
-    load_warning = "Replace the entire ycsb keyspace and clear its snapshots"
+    load_warning = "Delete all Cassandra data and snapshots and load a new ycsb keyspace"
     hint = "The first node is the seed. Each host stores its data in the cassbench subdirectory."
     cluster_fields: ClassVar[dict] = {
         "name": string("Cluster name", "rebalance", r"[A-Za-z0-9_-]{1,40}"),
@@ -292,9 +292,8 @@ class Cassandra(Adapter):
                     "(data and compaction space)."
                 )
 
-    def clear_snapshots(self, node, keyspaces):
-        names = " ".join(shlex.quote(k) for k in keyspaces)
-        nodetool(node, "clearsnapshot --all -- " + names, 600)
+    def clear_snapshots(self, node):
+        nodetool(node, "clearsnapshot --all", 600)
 
     def prepare(self, nodes, t):
         n0 = nodes[0]

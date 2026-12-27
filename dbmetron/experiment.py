@@ -15,6 +15,8 @@ from .settings import INTERVAL, LabError, read_json, write_json
 from .timing import RunTimer
 from .workloads import ycsb
 
+SPACE_WAIT = 30
+
 
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -317,11 +319,27 @@ def calibrate_only(store, t, opts):
     save_threads(store, t, opts, chosen)
 
 
-def reset_benchmark(store, t, nodes, meta):
-    if store.mode == "managed":
-        store.db.check_space(nodes, t)
+def check_free_space(store, t, nodes, meta, out, report):
+    """Cassandra deletes dropped files in the background. Give the space time to return."""
+    deadline = time.monotonic() + SPACE_WAIT
+    while True:
+        validation.check(store, nodes, meta, out, "after cleaning", report)
+        recorded = len(meta.get("disk_preflight", []))
+        try:
+            return reliability.space(
+                meta, report, "After cleaning", t.get("calibration")
+            )
+        except LabError:
+            if time.monotonic() > deadline:
+                raise
+            del meta["disk_preflight"][recorded:]
+            JOB.say("Waiting for Cassandra to release the disk space.")
+            JOB.sleep(5)
+
+
+def reset_benchmark(store, t, nodes, meta, out=None, report=None):
     JOB.phase = "reset"
-    JOB.step("Clearing previous benchmark data", 0, 0)
+    JOB.step("Clearing all data", 0, 0)
     if t.get("retry_table_id"):
         meta["removed_keyspaces"] = fresh.reset(
             store, nodes, t["reset"], retry_id=t["retry_table_id"]
@@ -331,13 +349,17 @@ def reset_benchmark(store, t, nodes, meta):
     meta["clean_start"] = cleanup.sweep(store, nodes, t["reset"]["keyspaces"])
     if t.get("strict_research"):
         cleanup.require_clean(meta["clean_start"])
+    if store.mode == "managed":
+        store.db.check_space(nodes, t)
+    if report is not None:
+        check_free_space(store, t, nodes, meta, out, report)
     JOB.checkpoint()
 
 
-def autotune(store, t, nodes, meta, out):
+def autotune(store, t, nodes, meta, out, report=None):
     from . import calibration
 
-    reset_benchmark(store, t, nodes, meta)
+    reset_benchmark(store, t, nodes, meta, out, report)
     chosen = calibration.run(
         store, {**t, "action": "none", "node": None}, t["calibration"], parent=meta
     )
@@ -568,9 +590,9 @@ def run_one(store, t, passwords=None):
     try:
         JOB.phase = "prepare"
         strict = t.get("strict_research", False)
+        report = None
         if db.key == "cassandra":
             report = validation.check(store, nodes, meta, out)
-            reliability.space(meta, report, "Before reset", t.get("calibration"))
             JOB.checkpoint()
         environment.capture(
             store, nodes + ([peer] if t["action"] == "add" else []), meta, out
@@ -589,9 +611,9 @@ def run_one(store, t, passwords=None):
         for n in nodes:
             db.tune(n, cfg["cluster"])
         if "calibration" in t:
-            autotune(store, t, nodes, meta, out)
+            autotune(store, t, nodes, meta, out, report)
         elif t.get("thread_mode") in ("manual", "shared"):
-            reset_benchmark(store, t, nodes, meta)
+            reset_benchmark(store, t, nodes, meta, out, report)
             JOB.say(
                 f"{t['thread_mode'].title()} settings · load {t['load_threads']} · benchmark {t['threads']} threads"
             )

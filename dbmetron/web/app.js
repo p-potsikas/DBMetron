@@ -680,7 +680,7 @@ async function preview() {
               " benchmark threads. "
             : "A fresh load follows automatic calibration. ") +
           p.reset.keyspaces.length +
-          " recorded benchmark keyspace(s) to remove. Every node is cleaned of earlier test data first."
+          " recorded benchmark keyspace(s) to remove. All other data in Cassandra is listed and removed too when you run."
         : p.load
           ? mode === "ip"
             ? "DBMetron will create a separate " +
@@ -1067,6 +1067,11 @@ function nodeButtons(tr, row) {
   }
   tr.cells[3].append(group);
 }
+function keyspaceLabel(name) {
+  const own =
+    /^dbmetron_(tune_[a-f0-9]{20}|[a-f0-9]{16})$/.test(name) || (mode === "managed" && name === "ycsb");
+  return own ? name : name + " (not created by DBMetron)";
+}
 function openNode(row, action) {
   if (provisioning || busy) return;
   const dialog = $("nodeDialog"),
@@ -1087,7 +1092,7 @@ function openNode(row, action) {
     settings: "Cassandra settings",
     install: "Install Cassandra",
     restart: "Restart Cassandra",
-    clean: "Clean benchmark data · All nodes",
+    clean: "Clean all data · All nodes",
   }[action];
   $("nodeTitle").textContent = title;
   $("nodeAddress").textContent = (row.hostname ? row.hostname + " · " : "") + row.ip;
@@ -1439,30 +1444,35 @@ function openNode(row, action) {
       const names = found.reset.keyspaces;
       const old = found.nodes.some((n) => n.snapshots !== 0);
       content.innerHTML =
-        "<p>Dropping a keyspace affects the whole cluster, so this cleans every node below. Only keyspaces created by DBMetron and their snapshots are removed. Saved results stay on this controller.</p>" +
+        "<p>This frees disk space on every node of the cluster. It removes all keyspaces and all snapshots, including data that DBMetron did not create. Cassandra system keyspaces, users and settings stay. Saved results stay on this controller.</p>" +
         "<h3>Keyspaces to remove</h3>" +
         (names.length
-          ? '<ul class="cleanList">' + names.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>"
+          ? '<ul class="cleanList">' +
+            names.map((n) => "<li>" + esc(keyspaceLabel(n)) + "</li>").join("") +
+            "</ul>"
           : "<p>None.</p>") +
         table(
-          ["Node", "Old snapshots"],
+          ["Node", "Snapshots"],
           found.nodes.map((n) => [
             n.ip,
             n.snapshots == null
               ? "Not reported by this Cassandra version"
               : n.snapshots
-                ? fmt(n.snapshot_bytes / 1e6, 1) + " MB from " + n.snapshots + " removed dataset(s)"
+                ? fmt(n.snapshot_bytes / 1e6, 1) + " MB · " + n.snapshots + " keyspace(s)"
                 : "None",
           ]),
         );
       if (!names.length && !old) return show("Every node is already clean.");
       if (old && !found.ssh)
-        show("Old snapshots can only be removed over SSH. Enable SSH monitoring and reconnect.", true);
+        show("Snapshots can only be removed over SSH. Enable SSH monitoring and reconnect.", true);
       else show("This cannot be undone.");
       primary("Clean all nodes", async () => {
         if (
           !confirm(
-            "Permanently remove all DBMetron benchmark data from " + found.reset.nodes.join(", ") + "?",
+            "Permanently delete ALL data in Cassandra on " +
+              found.reset.nodes.join(", ") +
+              "?\n\n" +
+              names.map(keyspaceLabel).join("\n"),
           )
         )
           return;
@@ -2450,10 +2460,10 @@ function bindActions() {
           data.threads +
           ").",
       reset.keyspaces.length
-        ? "Permanently remove previous benchmark keyspaces if present · " +
-          reset.keyspaces.join(", ") +
-          ". Then clear their snapshots and check every node."
-        : "No previous benchmark keyspaces were found. Leftover snapshots are cleared on every node.",
+        ? "PERMANENTLY DELETE ALL DATA in Cassandra to free disk space · " +
+          reset.keyspaces.map(keyspaceLabel).join(", ") +
+          ". All snapshots on every node are deleted too."
+        : "No data was found in Cassandra. All snapshots on every node are deleted.",
       manual
         ? "Load " + data.gb + " GB of fresh data."
         : "Up to " +
@@ -2857,7 +2867,7 @@ function reliabilityReport(m) {
       (issue ? "Some data remained" : "Every node clean") +
       "</summary>" +
       table(
-        ["Node", "Status", "Old snapshots cleared (MB)", "Details"],
+        ["Node", "Status", "Snapshots cleared (MB)", "Details"],
         m.clean_start.map((r) => [
           r.ip,
           r.clean ? "Clean" : "Not fully clean",
