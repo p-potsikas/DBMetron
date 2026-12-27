@@ -18,6 +18,7 @@ from . import (
     experiment,
     export,
     metrics,
+    profiles,
     recording,
     research,
 )
@@ -433,6 +434,25 @@ def create_app(root=DATA):
                 raise LabError("Confirm the data load before starting the experiment.")
             JOB.start(s.job_key, "Experiment", experiment.run, s, t, passwords)
         return jsonify(ok=True)
+
+    @app.get("/api/profiles")
+    def saved_profiles():
+        return jsonify(profiles.load(current()))
+
+    @app.post("/api/profiles/save")
+    def save_profile():
+        return jsonify(profiles.save(current(), body()))
+
+    @app.post("/api/profiles/delete")
+    def delete_profile():
+        return jsonify(profiles.delete(current(), body().get("name")))
+
+    @app.get("/api/runs/<rid>/settings")
+    def run_settings(rid):
+        path = runs / rid / "run.json"
+        if not re.fullmatch(r"[\w-]+", rid) or path.parent.is_symlink():
+            abort(404)
+        return jsonify(profiles.from_run(current(), read_json(path, {})))
 
     @app.post("/api/cancel")
     def cancel():
