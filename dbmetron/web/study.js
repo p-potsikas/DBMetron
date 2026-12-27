@@ -799,14 +799,7 @@ function renderStudies(items) {
     .forEach(
       (button) =>
         (button.onclick = () => {
-          const ids = new Set(groups[Number(button.dataset.series)].study.ids);
-          selectedIds.clear();
-          document.querySelectorAll(".runCheck").forEach((box) => {
-            box.checked = ids.has(box.value);
-            if (box.checked) selectedIds.add(box.value);
-          });
-          setupResults(items);
-          $("comparePanel").scrollIntoView();
+          selectOnly(groups[Number(button.dataset.series)].study.ids, items);
         }),
     );
 }

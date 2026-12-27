@@ -3307,20 +3307,23 @@ function historyItem(m) {
           "</a>",
       )
       .join("") +
-    "</div></details></section>"
+    "</div></details>" +
+    deleteButton(m) +
+    "</section>"
   );
 }
 async function runs() {
   const items = await api("runs"),
-    open = [...document.querySelectorAll(".run[open]")].map((e) => e.dataset.run);
+    open = [...document.querySelectorAll(".run[open]")].map((e) => e.dataset.run || e.dataset.group);
   const shown = items.filter((item) => item.engine === engine);
   $("runs").innerHTML = shown.length
-    ? runHeader() + shown.map(historyItem).join("")
+    ? runHeader() + groupedHistory(shown)
     : '<section class="empty">No results yet.</section>';
   const currentItems = shown;
   setupResults(currentItems);
   renderStudies(currentItems);
-  document.querySelectorAll(".run").forEach((e) => {
+  setupGroups(currentItems, open);
+  document.querySelectorAll(".run[data-run]").forEach((e) => {
     const target = e.querySelector(".hostTimeline");
     if (target)
       e.addEventListener("toggle", () => {

@@ -563,6 +563,8 @@ def create_app(root=DATA):
             items.append(meta)
         for study in research.studies(items):
             next(m for m in items if m["id"] == study["ids"][0])["study"] = study
+        for group in research.repetitions(items):
+            next(m for m in items if m["id"] == group["ids"][0])["group"] = group
         return jsonify(items)
 
     @app.get("/api/runs/<rid>/trends")

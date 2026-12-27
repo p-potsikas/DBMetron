@@ -2040,7 +2040,7 @@ svg[data-figure] {
   align-items: center;
 }
 .runHead {
-  padding: 10px 16px 10px 65px;
+  padding: 10px 66px 10px 65px;
   font-size: 12px;
   font-weight: 600;
   color: var(--mut);
@@ -2104,6 +2104,46 @@ svg[data-figure] {
     clip-path: none;
     font-size: 11px;
     color: var(--mut);
+  }
+}
+.runRow .deleteRun {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--mut);
+}
+.runRow .deleteRun:hover:enabled {
+  color: var(--red);
+  border-color: var(--red);
+}
+#groupChoice {
+  margin: 14px 0 10px;
+}
+.groupBody {
+  padding: 4px 0 0 18px;
+}
+.groupBody > .section-title {
+  margin: 16px 0 4px;
+}
+.groupBody .runRow {
+  margin: 0;
+  padding: 12px 0;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+@media (min-width: 1241px) {
+  /* Line up with the runs, which have a checkbox and a delete button. */
+  .runGroup > .run > summary {
+    padding: 0 50px 0 49px;
+  }
+  .runGroup > .run > summary:before {
+    left: 31px;
   }
 }
 .barLine em {
