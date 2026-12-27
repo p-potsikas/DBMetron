@@ -172,6 +172,7 @@ function summaryRows(t) {
     ["Measured per run", limits.join(" or ")],
     ["Runs", fmt(runs, 0)],
   ];
+  if (t.load_retries != null) rows.push(["Load retries per insert", fmt(t.load_retries, 0)]);
   if (t.rf != null) rows.splice(3, 0, ["Replication", "RF " + t.rf + (t.cl ? " · " + t.cl : "")]);
   if (t.execution_mode === "time" || t.execution_mode === "sweep")
     rows.push(["Warmup and measurement", durationText(runs * (Number(t.warmup) + Number(t.before)))]);

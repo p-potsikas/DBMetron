@@ -60,6 +60,7 @@ TEST_FIELDS = (
     "target",
     "threads",
     "load_threads",
+    "load_retries",
     "thread_mode",
     "rf",
     "cl",
