@@ -122,7 +122,9 @@ class Cassandra(Adapter):
     seed = True
     supports_join = True
     summary = "Wide-column database · Cassandra 5.0.x"
-    load_warning = "Delete all Cassandra data and snapshots and load a new ycsb keyspace"
+    load_warning = (
+        "Delete all Cassandra data and snapshots and load a new ycsb keyspace"
+    )
     hint = "The first node is the seed. Each host stores its data in the cassbench subdirectory."
     cluster_fields: ClassVar[dict] = {
         "name": string("Cluster name", "rebalance", r"[A-Za-z0-9_-]{1,40}"),
