@@ -2106,28 +2106,6 @@ svg[data-figure] {
     color: var(--mut);
   }
 }
-.barLine em {
-  min-width: 46px;
-  font-style: normal;
-  font-size: 12px;
-  text-align: right;
-  color: var(--mut);
-}
-.cleanList {
-  max-height: 180px;
-  overflow: auto;
-  margin: 8px 0 16px;
-  padding-left: 20px;
-  overflow-wrap: anywhere;
-}
-.diskSpace strong,
-.diskSpace small {
-  display: block;
-  white-space: nowrap;
-}
-.diskSpace small {
-  color: var(--mut);
-}
 .runRow .deleteRun {
   flex: none;
   display: grid;
@@ -2167,4 +2145,26 @@ svg[data-figure] {
   .runGroup > .run > summary:before {
     left: 31px;
   }
+}
+.barLine em {
+  min-width: 46px;
+  font-style: normal;
+  font-size: 12px;
+  text-align: right;
+  color: var(--mut);
+}
+.cleanList {
+  max-height: 180px;
+  overflow: auto;
+  margin: 8px 0 16px;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+.diskSpace strong,
+.diskSpace small {
+  display: block;
+  white-space: nowrap;
+}
+.diskSpace small {
+  color: var(--mut);
 }
