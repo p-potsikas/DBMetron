@@ -202,6 +202,10 @@ def summarize(rows):
     return result
 
 
+# Seconds before the first attempt to restore a lost SSH probe. Doubles up to a minute.
+RECONNECT = 5
+
+
 class Stream:
     def __init__(self, node, container):
         args = [
@@ -305,6 +309,13 @@ def live_jmx(job):
     )
 
 
+class Interrupted(Exception):
+    """A connected probe stopped answering. Carries the phase to resume in."""
+
+    def __init__(self, phase):
+        self.phase = phase
+
+
 class Monitor:
     """Each worker samples at fixed intervals and on queued phase changes."""
 
@@ -318,6 +329,7 @@ class Monitor:
         self.container = container
         self.rows = []
         self.warnings = {}
+        self.ended = set()  # Hosts that never answered. Lost connections are retried.
         self.lock = threading.Lock()
         self.workers = []
         self.file = None
@@ -351,11 +363,82 @@ class Monitor:
     def worker(self, node, changes, ready):
         name = node["name"]
         stream = None
+        phase = self.initial_phase
+        connected = False
+        lost = None
+        delay = RECONNECT
         try:
-            stream = Stream(node, self.container)
-            prev = stream.sample()
+            while phase is not None:
+                try:
+                    stream = Stream(node, self.container)
+                    prev = stream.sample()
+                    if lost is not None:
+                        self.restored(name, time.monotonic() - lost)
+                        lost = None
+                        delay = RECONNECT
+                    connected = True
+                    ready.set()
+                    phase = self.collect(node, stream, prev, phase, changes)
+                except Interrupted as exc:
+                    phase = exc.phase
+                    error = exc.__cause__
+                except Exception as exc:
+                    error = exc
+                if phase is None:
+                    break
+                if stream:
+                    stream.close()
+                    stream = None
+                if lost is None:
+                    lost = time.monotonic()
+                    self.report_loss(name, error, retry=connected)
+                # A host that never answered needs attention, not repeated logins.
+                if not connected:
+                    self.ended.add(name)
+                    break
+                phase = self.pause(changes, phase, delay)
+                delay = min(60, delay * 2)
+        finally:
             ready.set()
-            phase = self.initial_phase
+            if stream:
+                stream.close()
+
+    def report_loss(self, name, error, retry):
+        text = str(error) or type(error).__name__
+        with self.lock:
+            self.warnings[name] = text
+            with JOB.lock:
+                JOB.errors[name] = text
+                JOB.latest.pop(name, None)
+        JOB.problem("Host monitoring", f"{name} · {text}")
+        JOB.say(
+            f"{name} • Host monitoring "
+            + (f"interrupted ({text}). Reconnecting." if retry else f"stopped ({text})")
+        )
+
+    def restored(self, name, seconds):
+        """Keep the warning. The missing samples still limit what this run can prove."""
+        with self.lock:
+            self.warnings[name] += f" · No samples for {seconds:.0f} s"
+            with JOB.lock:
+                JOB.errors.pop(name, None)
+        JOB.problem("Host monitoring", f"{name} · Reconnected after {seconds:.0f} s")
+        JOB.say(f"{name} • Host monitoring resumed after {seconds:.0f} s")
+
+    def pause(self, changes, phase, seconds):
+        """Wait before reconnecting, and follow phase changes meanwhile."""
+        deadline = time.monotonic() + seconds
+        while phase is not None and (left := deadline - time.monotonic()) > 0:
+            try:
+                phase = changes.get(timeout=left)
+            except queue.Empty:
+                break
+        return phase
+
+    def collect(self, node, stream, prev, phase, changes):
+        name = node["name"]
+        next_phase = phase
+        try:
             while True:
                 try:
                     next_phase = changes.get(timeout=INTERVAL)
@@ -394,19 +477,10 @@ class Monitor:
                                 }
                             )
                 if next_phase is None:
-                    break
+                    return None
                 prev, phase = now, next_phase
         except Exception as exc:
-            with self.lock:
-                self.warnings[name] = str(exc) or type(exc).__name__
-                with JOB.lock:
-                    JOB.errors[name] = self.warnings[name]
-                    JOB.latest.pop(name, None)
-                JOB.say(f"{name} • Host monitoring stopped ({exc})")
-        finally:
-            ready.set()
-            if stream:
-                stream.close()
+            raise Interrupted(next_phase) from exc
 
     def switch(self, phase):
         for changes, _ in self.workers:

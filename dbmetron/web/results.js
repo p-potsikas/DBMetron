@@ -4,8 +4,11 @@ let selectedRuns = [];
 const selectedIds = new Set();
 const chartPalette = ["var(--teal)", "var(--blue)", "var(--warn)", "var(--violet)", "var(--red)"];
 
+// A controller that stopped during a run leaves it marked as running. It can still be deleted.
+const isLive = (m) => m.status === "running" && busy && m.id === job.run_id;
+
 function runSelector(m) {
-  if (m.status === "running") return "";
+  if (isLive(m)) return "";
   return (
     '<label class="chooseRun"><input type="checkbox" class="runCheck" value="' +
     esc(m.id) +
@@ -19,11 +22,12 @@ function runSelector(m) {
 
 function canCompare(m) {
   const r = m.result || {};
+  if (m.status === "running") return false;
   return Object.keys(r.phases || {}).length > 0 || Object.keys(r.resources || {}).length > 0;
 }
 
 function setupResults(items) {
-  const candidates = items.filter((m) => m.status !== "running");
+  const candidates = items.filter((m) => !isLive(m));
   const present = new Set(candidates.map((m) => m.id));
   for (const id of selectedIds) if (!present.has(id)) selectedIds.delete(id);
   function update() {
@@ -31,10 +35,11 @@ function setupResults(items) {
     const n = selectedRuns.length,
       eligible = selectedRuns.every(canCompare);
     $("selectionCount").textContent = n
-      ? n + " selected" + (eligible ? "" : " · Runs without phase data can only be exported.")
+      ? n + " selected" + (eligible ? "" : " · Runs without phase data cannot be compared.")
       : "No runs selected";
     $("clearRuns").disabled = !n;
-    $("exportRuns").disabled = !n;
+    $("exportRuns").disabled = !n || selectedRuns.some((m) => m.status === "running");
+    $("deleteRuns").disabled = !n || busy;
     $("compareRuns").disabled = n < 2 || !eligible;
     if ($("compareRuns").disabled) $("comparison").hidden = true;
     if (!$("comparison").hidden) fillFilters();
@@ -57,7 +62,38 @@ function setupResults(items) {
   };
   for (const key of ["comparePhase", "compareNode", "compareStat"]) $(key).onchange = drawComparison;
   $("exportRuns").onclick = exportResults;
+  $("deleteRuns").onclick = deleteResults;
   update();
+}
+
+async function deleteResults() {
+  const ids = selectedRuns.map((m) => m.id);
+  const names = selectedRuns
+    .slice(0, 8)
+    .map(
+      (m) =>
+        (m.started ? when(m.started) + " · " : "") + (m.test?.workload ? workloadName(m.test) : m.id),
+    );
+  if (ids.length > 8) names.push("and " + (ids.length - 8) + " more");
+  if (
+    !confirm(
+      "Permanently delete " +
+        (ids.length === 1 ? "this result" : "these " + ids.length + " results") +
+        " with all logs and CSV files?\n\n" +
+        names.join("\n") +
+        "\n\nData on the database nodes is not removed. This cannot be undone.",
+    )
+  )
+    return;
+  $("deleteRuns").disabled = true;
+  try {
+    await api("runs/delete", { ids, confirm: ids });
+    ids.forEach((id) => selectedIds.delete(id));
+    message(ids.length === 1 ? "Result deleted." : ids.length + " results deleted.", false);
+  } catch (e) {
+    message(e.message);
+  }
+  await runs();
 }
 
 async function exportResults() {

@@ -291,6 +291,10 @@ def studies(items):
             point = m["result"]["phases"].get(phase, {})
             if not point:
                 continue
+            # A retried Load ran with fewer threads than the rest of the series.
+            planned = test.get("planned_load_threads")
+            if phase == "load" and planned and planned != test["load_threads"]:
+                continue
             for key in MEASURES:
                 if key in point:
                     group[(phase, "", key)].append(point[key])

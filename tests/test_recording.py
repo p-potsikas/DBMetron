@@ -127,7 +127,8 @@ class HostTests(unittest.TestCase):
         self.assertEqual(run["kind"], "recording")
         self.assertTrue(run["stopped_early"])
         self.assertEqual(
-            set(run["files"]), {"resources.csv", "run.json", "environment.json"}
+            set(run["files"]),
+            {"resources.csv", "run.json", "environment.json", "errors.log"},
         )
         stats = run["result"]["resources"]["observe"]
         self.assertEqual(stats["n1"]["rx_mbps_mean"], 1)

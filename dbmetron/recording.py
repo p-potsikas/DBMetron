@@ -4,6 +4,7 @@ import time
 from datetime import datetime
 
 from . import __version__, environment
+from .errorlog import ErrorLog
 from .experiment import utc
 from .job import JOB, Cancelled
 from .metrics import Monitor
@@ -44,6 +45,7 @@ def run(store, nodes, duration=None):
     JOB.run_id = run_id
     out = store.runs / run_id
     out.mkdir()
+    JOB.errorlog = ErrorLog(out, run_id)
     meta = dict(
         id=run_id,
         engine=db.key,
@@ -114,7 +116,7 @@ def run(store, nodes, duration=None):
                     if JOB.cancelled.wait(min(1, remaining)):
                         meta["stopped_early"] = True
                         break
-                    if len(monitor.warnings) == len(nodes):
+                    if len(monitor.ended) == len(nodes):
                         break
         finally:
             resources = monitor.close()
@@ -137,6 +139,7 @@ def run(store, nodes, duration=None):
         raise
     except Exception as exc:
         meta.update(status="error", error=str(exc))
+        JOB.problem("DBMetron", exc)
         if joining:
             JOB.say(
                 "Check cluster status and the target host before retrying. Remote operations may continue."
@@ -144,5 +147,9 @@ def run(store, nodes, duration=None):
         raise
     finally:
         JOB.phase = "finish"
-        meta.update(ended=utc(), active_after=store.state()["active"])
+        meta.update(
+            ended=utc(),
+            active_after=store.state()["active"],
+            error_log=JOB.errorlog.close(),
+        )
         write_json(path, meta)

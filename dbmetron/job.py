@@ -27,6 +27,7 @@ class Job:
         self.output = []
         self.timer = None
         self.batch = None
+        self.errorlog = None
 
     def step(self, title, start, end, total=None, unit=""):
         if self.timer:
@@ -46,6 +47,13 @@ class Job:
     def stream(self, line):
         self.output.append(line.rstrip()[:2048])
         del self.output[:-70]
+        if self.errorlog:
+            self.errorlog.line(line, self.phase)
+
+    def problem(self, source, message, phase=None):
+        """Add an entry to the error log of the current run."""
+        if self.errorlog:
+            self.errorlog.add(source, message, self.phase if phase is None else phase)
 
     def advance(self, current, rate=None):
         p = self.progress
@@ -92,6 +100,7 @@ class Job:
             self.output = []
             self.timer = None
             self.batch = None
+            self.errorlog = None
 
             def run():
                 status = "error"

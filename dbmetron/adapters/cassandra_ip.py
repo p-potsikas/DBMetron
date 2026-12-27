@@ -39,6 +39,15 @@ def session(node):
         db.shutdown()
 
 
+def snapshot_option(conn):
+    """Cassandra 4.1 and later can drop a table without keeping a hidden snapshot of its data."""
+    return bool(
+        conn.execute(
+            "SELECT column_name FROM system_schema.columns WHERE keyspace_name='system_schema' AND table_name='tables' AND column_name='allow_auto_snapshot'"
+        ).one()
+    )
+
+
 def identify_one(node):
     with session(node) as conn:
         row = conn.execute(

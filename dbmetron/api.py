@@ -1,6 +1,7 @@
 """Loopback-only HTTP service. One experiment can run at a time."""
 
 import re
+import shutil
 import threading
 import time
 
@@ -38,6 +39,7 @@ FILES = (
     "load.log",
     "warmup.log",
     "failure.json",
+    "errors.log",
 )
 
 
@@ -543,6 +545,39 @@ def create_app(root=DATA):
             download_name="DBMetron-results.xlsx",
             conditional=False,
         )
+
+    @app.post("/api/runs/delete")
+    def delete_runs():
+        """Remove result folders only. Data on the database nodes stays in place."""
+        data = body()
+        ids = data.get("ids")
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or not all(
+                isinstance(rid, str) and re.fullmatch(r"[\w-]+", rid) for rid in ids
+            )
+            or len(set(ids)) != len(ids)
+        ):
+            raise LabError("Select saved runs to delete.")
+        if data.get("confirm") != ids:
+            raise LabError("Confirm the exact runs to delete.")
+        with JOB.lock:
+            if JOB.busy():
+                raise LabError("Wait for the current job to finish before deleting.")
+            folders = [runs / rid for rid in ids]
+            if any(f.is_symlink() or not (f / "run.json").is_file() for f in folders):
+                raise LabError("A selected run is unavailable. Refresh Results.")
+            # Ownership of benchmark keyspaces may still be recorded only in these runs.
+            if "cassandra" in ip_stores:
+                fresh.preserve(ip_stores["cassandra"])
+            trash = runs.parent / ".deleted"
+            trash.mkdir(exist_ok=True)
+            # Rename first. An interrupted removal never leaves half a run in Results.
+            for folder in folders:
+                folder.rename(trash / folder.name)
+        shutil.rmtree(trash, ignore_errors=True)
+        return jsonify(deleted=ids)
 
     @app.get("/api/runs/<rid>/<name>")
     def download(rid, name):

@@ -10,7 +10,8 @@ from datetime import datetime
 
 from . import __version__, environment, reliability, validation
 from .adapters import IP_ADAPTERS
-from .adapters.cassandra_ip import session
+from .adapters.cassandra_ip import session, snapshot_option
+from .errorlog import ErrorLog
 from .experiment import utc
 from .job import JOB, Cancelled
 from .settings import LabError, integer, write_json
@@ -229,8 +230,8 @@ def trial(db, nodes, test, options, load, log):
                     match := ycsb.STATUS.match(line)
                 ):
                     sec = int(match[1])
-                    if sec - previous >= ycsb.INTERVAL:
-                        intervals.append(float(match[3].replace(",", "")))
+                    if match[3] and sec - previous >= ycsb.INTERVAL:
+                        intervals.append(ycsb.current_rate(match))
                     previous = sec
                 if line.startswith("[") and "], " in line:
                     stats.append(line)
@@ -331,6 +332,7 @@ def run(store, t, opts, parent=None):
     out = store.runs / run_id
     if not automatic:
         out.mkdir()
+        JOB.errorlog = ErrorLog(out, run_id)
     JOB.run_id = run_id
     rows = []
     scores = {}
@@ -436,9 +438,14 @@ def run(store, t, opts, parent=None):
                     else "{'enabled':'false'}"
                 )
 
+                # Trial tables are disposable. Do not let Cassandra keep them after the drop.
+                option = (
+                    " AND allow_auto_snapshot = false" if snapshot_option(conn) else ""
+                )
+
                 def create_table(table):
                     execute(
-                        f"CREATE TABLE {keyspace}.{table} (y_id varchar PRIMARY KEY, {fields}) WITH compression = {compression}"
+                        f"CREATE TABLE {keyspace}.{table} (y_id varchar PRIMARY KEY, {fields}) WITH compression = {compression}{option}"
                     )
 
                 def sample(phase, n, repeat, table, **portion):
@@ -511,6 +518,11 @@ def run(store, t, opts, parent=None):
                         )
                         raise
                     rows.append(dict(**row, **result_row))
+                    if not result_row["ok"]:
+                        JOB.problem(
+                            "Calibration",
+                            f"{phase} · {n} threads · repetition {repeat} · {result_row['reason']}",
+                        )
                     return result_row["ok"]
 
                 tables = {}
@@ -715,6 +727,8 @@ def run(store, t, opts, parent=None):
         raise
     except Exception as exc:
         meta.update(status="error", error=str(exc))
+        if not automatic:
+            JOB.problem("DBMetron", exc)
         raise
     finally:
         JOB.calibration_deadline = None
@@ -753,6 +767,8 @@ def run(store, t, opts, parent=None):
             )
             writer.writeheader()
             writer.writerows(rows)
+        if not automatic and JOB.errorlog:
+            meta["error_log"] = JOB.errorlog.close()
         publish()
     chosen = meta["result"]["selection"]
     return {
