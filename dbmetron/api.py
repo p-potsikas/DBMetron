@@ -19,6 +19,7 @@ from . import (
     diagnostics,
     experiment,
     export,
+    indicators,
     metrics,
     profiles,
     recording,
@@ -581,11 +582,18 @@ def create_app(root=DATA):
                 else meta["engine"],
             )
             meta["files"] = [k for k in FILES if (path.parent / k).is_file()]
-            items.append(meta)
+            items.append(indicators.complete(meta, path.parent))
         for study in research.studies(items):
             next(m for m in items if m["id"] == study["ids"][0])["study"] = study
         for group in research.repetitions(items):
             next(m for m in items if m["id"] == group["ids"][0])["group"] = group
+        for name, find in (
+            ("protocols", indicators.protocols),
+            ("scaling", indicators.scaling),
+        ):
+            for found in find(items):
+                rid = found["rows"][0]["ids"][0]
+                next(m for m in items if m["id"] == rid)[name] = found
         return jsonify(items)
 
     @app.get("/api/runs/<rid>/trends")

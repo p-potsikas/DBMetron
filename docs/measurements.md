@@ -156,7 +156,7 @@ The `load` phase begins after schema preparation and ends when the load process 
 
 **Full Dataset Coverage** uses ordered YCSB key names for load and read. An atomic, shared ticket counter allocates integers from 0 to N − 1. In sequential mode the ticket is the numeric key ID. Random mode maps it through a seeded permutation of the next power-of-two domain. Reversible xor shifts, addition and odd multiplication implement the permutation. Reapplying it until the result is in range restricts the permutation to the dataset. Memory use for key selection is independent of N. Concurrent requests can complete in a different order. The seed advances by one per pass and resets for every repetition.
 
-A successful pass requires N issued tickets, N successful nonempty reads, N YCSB OK statuses and consistent operation totals. The metric `verified_records` counts verified visits across passes. With P passes, that value is N × P, while coverage remains 100%. The verification assumes an isolated table with no external writers. Failed runs are excluded from repetition estimates. For timed random-access runs the covered fraction is unknown. A matching operation count alone provides no coverage guarantee.
+A successful pass requires N issued tickets, N successful nonempty reads, N YCSB OK statuses and consistent operation totals. The metric `verified_records` counts verified visits across passes. With P passes, that value is N × P, while coverage remains 100%. The verification assumes an isolated table with no external writers. Failed runs are excluded from repetition estimates. Other modes measure the covered fraction instead of guaranteeing it, see [Research indicators](#research-indicators).
 
 **Latency** uses observed time during Load. Positive Run targets use intended time. The controller extracts interval p95 from the YCSB HDR histogram logs by matching operation, count and p99. Missing values remain blank. The p99 and p99.9 values come from the corresponding status lines. Median and worst interval percentiles are reported for each phase. A final YCSB report provides overall p95, p99 and p99.9 for Load or a normally terminated count-based JVM. Multi-pass totals keep per-pass overall percentiles separate. No average of pass percentiles is presented as a pooled percentile.
 
@@ -184,6 +184,47 @@ The controller reconciles the last cumulative count with the product of final YC
 | `bytes_per_op` | Sum of RX and TX bytes across participating interfaces / successful transactions |
 
 For read-modify-write workloads with errors the number of failed transactions is ambiguous. Success-dependent fields and error percentage are omitted. Busy CPU seconds divide busy ticks by the host clock tick rate. Host totals include unrelated activity. A transfer between two monitored hosts can contribute at both endpoints. These costs exclude topology transitions and require every participating host, no host warning and phase duration agreement within the larger of one second and 10%. Missing CPU counters or network counter resets suppress the corresponding metric. The charts display up to 1,200 points per host and phase selection. Use the complete CSV for analysis.
+
+## Research indicators
+
+These values describe how representative a run is and how setups compare. They are saved in `result.phases`, shown in **Results** and exported to Excel. An indicator stays blank when its inputs are incomplete. Completed runs from earlier versions receive every indicator that their saved samples support when Results opens them, and their files are not changed.
+
+| Field | Definition |
+| --- | --- |
+| `coverage_pct`, `unique_records` | 100 × distinct loaded records requested in the phase / loaded records |
+| `dataset_ram_ratio` | Logical dataset bytes / total RAM bytes of the participating nodes |
+| `cpu_s_per_million` | Busy CPU seconds of all nodes × 1,000,000 / successful operations |
+| `bytes_per_op` | RX and TX bytes of all nodes / successful operations |
+| `disk_bytes_per_op` | Bytes read and written on the disks of all nodes / successful operations. `disk_read_bytes_per_op` and `disk_write_bytes_per_op` hold the two parts |
+| `steady_state_s` | Seconds from the first YCSB interval until throughput stays near its final level |
+| `client_saturation_pct` | The higher of mean CPU use and mean link use of the YCSB machine |
+| `node_imbalance_pct` | 100 × (highest / mean − 1) over the mean CPU use of the nodes |
+| `node_imbalance_network_pct`, `node_imbalance_disk_pct`, `node_imbalance_storage_pct` | The same formula over network bytes, disk bytes and live SSTables |
+
+**Coverage.** The YCSB extension marks each requested record in memory with one bit per loaded record, about 125 MB for 1,000 GB. Every phase starts with no marks, so records requested only during warmup do not count. Requests that fail count as requested. Records inserted during the run are outside the loaded dataset and do not count. Mixes with scans have no value, because only the database knows which records a scan returned. Version 0.24.0 and earlier measured coverage only for Full Dataset Coverage.
+
+**Disk bytes** come from the host counters. Reads served from memory cost no disk bytes. Writes include commit logs, flushes, compaction and other processes, and a compaction may belong to operations of an earlier phase.
+
+**Time to steady state** uses the interval throughput of startup, warmup and measurement in order. The final level is the median of the second half of the measured phase. The result is the first interval within 10% of that level from which all later moving medians of 5 intervals stay within it, so a single outlier later does not count as a change. A run that reaches the level only in the second half, or leaves it again, has no value and `steady_note` states the reason. The phase needs at least 12 intervals. The resolution is one reporting interval. The 10% band and the window are conventions of DBMetron, so report them with the result.
+
+**Client saturation** has no value when a Cassandra node runs on the YCSB machine. A mean below 80% does not exclude a single saturated thread or a slow network path.
+
+**Node imbalance** needs at least two nodes and samples from all of them. CPU use is relative to the cores of each node. A value of 0 means equal work, and 100 × (n − 1) means that one of n nodes did all of it.
+
+### Comparisons between runs
+
+**Results** compares completed runs without topology changes. Repetitions with the same settings and note are averaged first. Notes do not separate the setups of a comparison, and they appear next to each row. When calibration selected the threads, the thread counts may differ within a comparison. The Excel sheets **Protocol deviation** and **Scaling** contain the same values for the exported runs.
+
+| Metric | Definition |
+| --- | --- |
+| Throughput deviation | 100 × (mean ops/s of the protocol / mean ops/s of the reference − 1) |
+| p99 deviation | The same formula over the median interval p99 of each operation |
+| Speedup | Mean ops/s on n nodes / mean ops/s on the smallest measured cluster |
+| Scaling efficiency | 100 × speedup × nodes of the smallest cluster / n |
+
+A protocol is an execution mode with its limit, warmup and key order. The reference is Time-based when available. Workload, distribution, dataset, target, nodes, replication, consistency and thread selection must match. Deviations between protocols can include a different warmup and dataset coverage, so read them together with `coverage_pct` and `steady_state_s`.
+
+Speedup follows strong scaling. The dataset, workload, replication factor and protocol stay the same while the number of nodes changes. Runs with a target rate are excluded, because the target would hide the difference. Fixed thread counts can leave a larger cluster idle. Check `client_saturation_pct` before attributing low efficiency to Cassandra. With replication factor 1 on one node and 3 on three nodes the work per write changes, so those runs are not compared.
 
 ## Repeated measurements
 

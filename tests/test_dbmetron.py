@@ -465,7 +465,7 @@ class EngineContract(Fixture):
     def test_shared_runner_csv_and_reuse(self):
         class Traffic:
             def __init__(self, *args):
-                pass
+                self.unique = {}
 
             def wait(self, n, **kw):
                 JOB.series.append(
@@ -481,6 +481,9 @@ class EngineContract(Fixture):
 
             def alive(self):
                 pass
+
+            def mark(self, phase):
+                self.unique[phase] = 250_000
 
             def close(self):
                 pass
@@ -511,6 +514,10 @@ class EngineContract(Fixture):
                 self.assertEqual(m["engine"], "stub")
                 self.assertEqual(
                     m["result"]["phases"]["before"]["read_p99_median_ms"], 2
+                )
+                self.assertEqual(
+                    m["result"]["phases"]["before"]["coverage_pct"],
+                    25 / m["test"]["gb"],
                 )
                 with (p / "series.csv").open() as f:
                     self.assertEqual(next(csv.reader(f)), ycsb.COLUMNS)

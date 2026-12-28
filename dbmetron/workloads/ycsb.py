@@ -24,6 +24,7 @@ RETRY_WAIT = 3
 STATUS = re.compile(
     r"^\S+ \S+ (\d+) sec: (\d+) operations;(?: ([\d.,]+) current ops/sec)?"
 )
+UNIQUE = re.compile(r"^\[ACCESS\], Unique, (\d+)")
 HIST = re.compile(r"\[([\w-]+): Count=(\d+), ([^\]]+)\]")
 QUANTILES = {
     "Avg": "avg",
@@ -243,6 +244,18 @@ def describe(db, args, properties, threads, t, load, calibration):
         }
 
 
+def tracks_access(t):
+    """A scan reads records that only the database knows, so its coverage stays unknown."""
+    mix = t.get("mix") or PRESETS[t["workload"]]
+    return not mix["scan"]
+
+
+def access(unique, t):
+    """Distinct loaded records that were requested, as a share of the loaded dataset."""
+    records = t["gb"] * 1_000_000
+    return dict(unique_records=unique, coverage_pct=round(100 * unique / records, 6))
+
+
 def spawn(db, nodes, t, load=False, *, calibration=None):
     threads = t["load_threads"] if load else t["threads"]
     coverage = t.get("size_protocol") == "coverage" and not calibration
@@ -285,6 +298,8 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
                     "operationcount": properties["recordcount"],
                 }
             )
+    if not load and not calibration and not coverage and tracks_access(t):
+        properties["dbmetron.access"] = "true"
     if load and not calibration:
         # A trial must not hide an overload. Only the real Load waits for the nodes.
         properties.update(
@@ -327,6 +342,8 @@ def spawn(db, nodes, t, load=False, *, calibration=None):
     describe(db, args, properties, threads, t, load, calibration)
     process = subprocess.Popen(
         args,
+        # Only a timed run asks for the distinct records of each phase.
+        stdin=subprocess.PIPE if t.get("_marks") else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -565,7 +582,10 @@ class Traffic:
         self.db = db
         self.temp = tempfile.TemporaryDirectory()
         self.start_index = len(JOB.series)
-        self.process = spawn(db, nodes, dict(t, _hdr=self.temp.name))
+        self.marks = deque()  # Phases that wait for their number of distinct records.
+        self.unique = {}
+        self.tracked = tracks_access(t)
+        self.process = spawn(db, nodes, dict(t, _hdr=self.temp.name, _marks=True))
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -577,6 +597,12 @@ class Traffic:
                     log.flush()
                     JOB.stream(line)
                     self.tail = (self.tail + [line.strip()])[-12:]
+                    if found := UNIQUE.match(line):
+                        with self.condition:
+                            if self.marks:
+                                self.unique[self.marks.popleft()] = int(found[1])
+                                self.condition.notify_all()
+                        continue
                     row = parse_status(line, self.intended)
                     if row is None:
                         continue
@@ -644,10 +670,32 @@ class Traffic:
                 self.condition.wait(0.4)
             self.alive()
 
+    def mark(self, phase):
+        """Ask for the distinct records of the phase that ends now. Never fails a run."""
+        if not self.tracked:
+            return
+        with self.condition:
+            self.marks.append(phase)
+            try:
+                self.process.stdin.write("\n")
+                self.process.stdin.flush()
+            except (OSError, ValueError):
+                self.marks.pop()
+
     def close(self):
+        with self.condition:
+            self.condition.wait_for(
+                lambda: not self.marks or self.process.poll() is not None, 3
+            )
+            # A late answer could otherwise be the report at exit, which covers less.
+            self.marks.clear()
         kill(self.process)
         self.reader.join()
         self.process.stdout.close()
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
         recover_p95(
             self.db, self.temp.name, JOB.series[self.start_index :], self.intended
         )
@@ -761,6 +809,8 @@ def read_pass(db, nodes, t, path, origin):
             )
         details.update(verified_records=limit, coverage_pct=100)
         reason = "coverage"
+    elif (unique := stats.get("ACCESS", {}).get("Unique", "")).isdigit():
+        details.update(access(int(unique), t))
     return dict(
         **details,
         duration_s=seconds,

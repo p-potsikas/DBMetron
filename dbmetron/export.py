@@ -7,7 +7,7 @@ from tempfile import SpooledTemporaryFile, TemporaryDirectory
 
 from xlsxwriter import Workbook
 
-from . import client, diagnostics, metrics, research
+from . import client, diagnostics, indicators, metrics, research
 from .settings import LabError, read_json
 from .workloads import ycsb
 from .workloads.mix import OPERATIONS, PRESETS
@@ -59,7 +59,7 @@ def selected(root, ids):
         meta = read_json(path, {})
         if not meta or meta.get("status") == "running":
             raise LabError("Wait for the selected run to finish.")
-        yield f"R{i}", rid, folder, meta
+        yield f"R{i}", rid, folder, indicators.complete(meta, folder)
 
 
 def numeric(value):
@@ -101,8 +101,16 @@ COST_FIELDS = (
     "verified_records",
     "dataset_ram_ratio",
     "storage_ram_ratio",
+    "unique_records",
+    "disk_bytes_per_op",
+    "disk_read_bytes_per_op",
+    "disk_write_bytes_per_op",
+    "steady_state_s",
+    "client_saturation_pct",
+    *indicators.LOADS,
     "stop_reason",
     "error_note",
+    "steady_note",
 )
 
 
@@ -565,6 +573,111 @@ def storage_rows(items):
             ]
 
 
+COMPARED = (
+    "workload",
+    "distribution",
+    "gb",
+    "rf",
+    "cl",
+    "nodes",
+    "load_threads",
+    "threads",
+    "target",
+    "warmup",
+    "note",
+)
+COMPARED_HEADS = (
+    "Workload",
+    "Distribution",
+    "Dataset (GB)",
+    "RF",
+    "Consistency",
+    "Nodes",
+    "Load threads",
+    "Benchmark threads",
+    "Target ops/s",
+    "Warmup (s)",
+    "Note",
+)
+ESTIMATE = ("n", "mean", "sd", "low", "high")
+ESTIMATE_HEADS = ("N", "Mean", "Sample SD", "95% low", "95% high")
+
+
+def compared(refs, found):
+    """One block per comparison. Rows name the runs that they average."""
+    for index, group in enumerate(found, 1):
+        for r in group["rows"]:
+            yield (
+                [index, ", ".join(refs[rid] for rid in r["ids"])],
+                [r.get(k) for k in COMPARED],
+                r,
+            )
+
+
+def comparison_tabs(items):
+    refs = {rid: ref for ref, rid, _, _ in items}
+    runs = [dict(m, id=rid) for _, rid, _, m in items]
+    rows = [
+        [
+            *lead,
+            r["protocol"],
+            r["seconds"],
+            r["operations"],
+            r["order"],
+            *fixed,
+            key,
+            *(s.get(k) for k in ESTIMATE),
+            r["deviation"].get(key),
+        ]
+        for lead, fixed, r in compared(refs, indicators.protocols(runs))
+        for key, s in r["stats"].items()
+    ]
+    if rows:
+        yield (
+            "Protocol deviation",
+            [
+                "Comparison",
+                "Runs",
+                "Protocol",
+                "Duration limit (s)",
+                "Operation limit",
+                "Access order",
+                *COMPARED_HEADS,
+                "Metric",
+                *ESTIMATE_HEADS,
+                "Deviation from first row (%)",
+            ],
+            rows,
+        )
+    rows = [
+        [
+            *lead,
+            label,
+            *fixed,
+            *(s.get(k) for k in ESTIMATE),
+            s.get("speedup"),
+            s.get("efficiency_pct"),
+        ]
+        for lead, fixed, r in compared(refs, indicators.scaling(runs))
+        for phase, label in (("before", "Run"), ("load", "Load"))
+        if (s := r["phases"][phase])
+    ]
+    if rows:
+        yield (
+            "Scaling",
+            [
+                "Comparison",
+                "Runs",
+                "Phase",
+                *COMPARED_HEADS,
+                *("Ops/s " + h if h != "N" else h for h in ESTIMATE_HEADS),
+                "Speedup",
+                "Scaling efficiency (%)",
+            ],
+            rows,
+        )
+
+
 def write_sheets(book, items, view):
     heading = book.add_format(
         {
@@ -621,6 +734,7 @@ def write_sheets(book, items, view):
                 rows,
             )
         )
+    tabs.extend(comparison_tabs(items))
     tabs.append(
         (
             "Storage",
@@ -690,7 +804,11 @@ def write_sheets(book, items, view):
         )
         tabs.append(("YCSB machine samples", keys, samples(items, "client.csv", keys)))
     for title, keys, rows in tabs:
-        headers = keys if title == "Repetitions" else ["Run", "Run ID", *keys]
+        headers = (
+            keys
+            if title in ("Repetitions", "Protocol deviation", "Scaling")
+            else ["Run", "Run ID", *keys]
+        )
         index = 0
 
         def start(part):
@@ -747,6 +865,10 @@ def size_charts(book, studies, heading):
         "cpu_s_per_million": "CPU-s / 1M successful ops",
         "ops_per_core": "Ops/s per logical CPU",
         "bytes_per_op": "Network bytes / successful op",
+        "disk_bytes_per_op": "Disk bytes / successful op",
+        "steady_state_s": "Time to steady state (s)",
+        "client_saturation_pct": "Client saturation (%)",
+        "node_imbalance_pct": "Node imbalance, CPU (%)",
         "cpu_pct_mean": "CPU (%)",
         "ram_pct_mean": "RAM (%)",
         "ram_used_mib_mean": "RAM (MiB)",

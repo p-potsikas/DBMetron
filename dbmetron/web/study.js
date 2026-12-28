@@ -10,8 +10,9 @@ const modeNames = {
 };
 const costNames = {
   coverage_pct: "Dataset coverage (%)",
+  unique_records: "Unique records accessed",
   verified_records: "Verified operations",
-  dataset_ram_ratio: "Logical dataset / cluster RAM",
+  dataset_ram_ratio: "Dataset-to-RAM ratio",
   storage_ram_ratio: "Live SSTables / cluster RAM",
   wall_s: "Phase wall time (s)",
   errors: "Failed calls",
@@ -20,10 +21,19 @@ const costNames = {
   successful_operations: "Successful operations",
   successful_ops_s: "Successful ops/s",
   error_pct: "Error rate (%)",
-  cpu_s_per_million: "CPU-s / 1M successful ops",
+  cpu_s_per_million: "CPU cost (CPU-s / 1M successful ops)",
   bytes_per_op: "Network bytes / successful op",
+  disk_bytes_per_op: "Disk bytes / successful op",
+  disk_read_bytes_per_op: "Disk read bytes / successful op",
+  disk_write_bytes_per_op: "Disk write bytes / successful op",
   ops_per_core: "Ops/s per logical CPU",
   target_pct: "Target achieved (%)",
+  steady_state_s: "Time to steady state (s)",
+  client_saturation_pct: "Client saturation (%)",
+  node_imbalance_pct: "Node imbalance · CPU (%)",
+  node_imbalance_network_pct: "Node imbalance · network (%)",
+  node_imbalance_disk_pct: "Node imbalance · disk I/O (%)",
+  node_imbalance_storage_pct: "Node imbalance · stored data (%)",
 };
 function executionData() {
   const execution_mode = document.querySelector('input[name="execution"]:checked').value;
@@ -540,6 +550,7 @@ function runPanels(el, m) {
           ["Operation", "Latency", "Overall (ms)", "Median interval (ms)", "Worst interval (ms)"],
           rows,
         );
+      if (p.steady_note) html += '<p class="mut">' + esc(p.steady_note) + "</p>";
       if (p.error_note) html += '<p class="warn">' + esc(p.error_note) + "</p>";
       if (p.cpu_s_per_million == null || p.bytes_per_op == null)
         html +=
@@ -710,6 +721,10 @@ function seriesGraphs(el, m, phase) {
       "cpu_s_per_million",
       "ops_per_core",
       "bytes_per_op",
+      "disk_bytes_per_op",
+      "steady_state_s",
+      "client_saturation_pct",
+      "node_imbalance_pct",
     ]) {
       const plot = lineFigure(names[key], [curve(label[phase], key)], axis);
       // A fixed duration says nothing in a rate sweep.
@@ -742,7 +757,7 @@ function seriesGraphs(el, m, phase) {
     }
     if (bySize)
       for (const [key, title] of [
-        ["dataset_ram_ratio", "Logical GB / cluster RAM"],
+        ["dataset_ram_ratio", "Dataset-to-RAM ratio"],
         ["storage_ram_ratio", "Live SSTables / cluster RAM"],
       ]) {
         ratios += lineFigure("Throughput (ops/s)", [curve(label[phase], "ops_mean", "", 0, key)], title);

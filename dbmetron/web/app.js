@@ -3625,6 +3625,7 @@ async function runs() {
   const currentItems = shown;
   setupResults(currentItems);
   renderStudies(currentItems);
+  renderIndicators(currentItems);
   setupGroups(currentItems, open);
   document.querySelectorAll(".run[data-run]").forEach((e) => {
     const target = e.querySelector(".hostTimeline");

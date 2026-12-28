@@ -127,6 +127,26 @@ const glossary = [
     "Live SSTables",
     "Size of the active data files on disk. Beyond the RAM size, more reads reach the disk.",
   ],
+  [
+    "Dataset coverage",
+    "Share of the loaded records that were requested at least once. A low value means that the test used only a part of the data.",
+  ],
+  [
+    "Time to steady state",
+    "Time until throughput stays within 10% of its final level. Use a warmup at least this long.",
+  ],
+  [
+    "Client saturation",
+    "The higher of CPU and network use on the YCSB machine. From 80%, the client may be the limit instead of Cassandra.",
+  ],
+  [
+    "Node imbalance",
+    "How far the busiest node is above the mean of all nodes. 0% means equal work. Needs two or more nodes.",
+  ],
+  [
+    "Speedup and scaling efficiency",
+    "Throughput compared with the smallest cluster. 100% efficiency means that twice the nodes give twice the throughput.",
+  ],
 ];
 function fillGlossary() {
   for (const el of document.querySelectorAll(".glossary"))
