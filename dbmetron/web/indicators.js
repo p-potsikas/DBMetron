@@ -2,9 +2,7 @@
 
 // Protocol deviation, speedup and scaling efficiency. The controller groups comparable runs.
 const signed = (v) =>
-  Number.isFinite(v)
-    ? (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), Math.abs(v) < 10 ? 1 : 0) + "%"
-    : "—";
+  Number.isFinite(v) ? (v > 0 ? "+" : v < 0 ? "−" : "") + fmt(Math.abs(v), 1) + "%" : "—";
 const estimate = (s) => (s ? num(s.mean) + margin(s) : "—");
 
 function protocolName(r) {

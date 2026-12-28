@@ -1538,6 +1538,13 @@ textarea::placeholder {
 #indicators > summary {
   cursor: pointer;
 }
+#indicators th:not(:first-child),
+#indicators td:not(:first-child) {
+  text-align: right;
+}
+#indicators h3 {
+  margin-top: 18px;
+}
 .study > details {
   margin-top: 12px;
 }
