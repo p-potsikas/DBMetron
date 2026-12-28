@@ -10,6 +10,7 @@ from . import (
     cleanup,
     cold,
     environment,
+    indicators,
     reliability,
     research,
     storage,
@@ -159,6 +160,7 @@ def measure_load(db, nodes, t, meta, out):
         instrumentation_notes(meta)
         research.phase_costs(meta)
         assess_run(result, client.shared)
+        indicators.add(meta, JOB.series)
         save_series(out, meta)
     return origin
 
@@ -201,6 +203,8 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
     phase_times = {}
 
     def phase(name):
+        if traffic:
+            traffic.mark(JOB.phase)
         phase_times[name] = time.monotonic()
         JOB.phase = name
         monitor.switch(name)
@@ -273,6 +277,8 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
             traffic.alive()
     finally:
         finished = time.monotonic()
+        if traffic:
+            traffic.mark(JOB.phase)
         JOB.phase = "finish"
         meta["events"].append(
             {"phase": "finish", "elapsed_s": round(time.monotonic() - origin, 4)}
@@ -289,6 +295,10 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
             result["phases"]["before"].update(totals)
         elif not counted and "before" in result["phases"]:
             result["phases"]["before"]["stop_reason"] = "time"
+        if traffic:
+            for name, unique in traffic.unique.items():
+                if name in result["phases"]:
+                    result["phases"][name].update(ycsb.access(unique, t))
         if "before" in result["phases"] and "before" in phase_times:
             result["phases"]["before"]["wall_s"] = round(
                 phase_times.get("transition", finished) - phase_times["before"], 4
@@ -307,6 +317,7 @@ def measure(store, nodes, peer, t, meta, out, origin=None):
         instrumentation_notes(meta)
         research.phase_costs(meta)
         assess_run(result, client.shared)
+        indicators.add(meta, JOB.series)
         save_series(out, meta)
     if not result["phases"].get("before"):
         raise LabError("No baseline measurement was recorded.")

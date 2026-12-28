@@ -110,6 +110,32 @@ def configure(t, data):
     )
 
 
+def phase_nodes(meta, phase):
+    """Summaries of every participating node, or nothing when one of them is not reliable."""
+    t = meta.get("test", {})
+    result = meta["result"]
+    names = {n["name"] for n in meta.get("nodes", [])}
+    if phase == "after" and t.get("node"):
+        if t["action"] == "add":
+            names.add(t["node"])
+        else:
+            names.discard(t["node"])
+    group = result.get("resources", {}).get(phase, {})
+    warnings = result.get(
+        "load_warnings" if phase == "load" else "monitor_warnings", {}
+    )
+    if not names or not names.issubset(group) or not names.isdisjoint(warnings):
+        return None
+    return [group[k] for k in names]
+
+
+def same_window(rows, duration):
+    """The node samples and the YCSB measurement must describe the same period."""
+    return all(
+        abs(r.get("seconds", 0) - duration) <= max(1, duration * 0.1) for r in rows
+    )
+
+
 def phase_costs(meta):
     """Only combine resources with matching phase and complete participant coverage."""
     t = meta.get("test", {})
@@ -143,26 +169,9 @@ def phase_costs(meta):
         )
         if not success or phase == "transition":
             continue
-        names = {n["name"] for n in meta.get("nodes", [])}
-        if phase == "after" and t.get("node"):
-            if t["action"] == "add":
-                names.add(t["node"])
-            else:
-                names.discard(t["node"])
-        group = result.get("resources", {}).get(phase, {})
-        if (
-            not names
-            or not names.issubset(group)
-            or any(
-                k
-                in result.get(
-                    "load_warnings" if phase == "load" else "monitor_warnings", {}
-                )
-                for k in names
-            )
-        ):
+        rows = phase_nodes(meta, phase)
+        if not rows:
             continue
-        rows = [group[k] for k in names]
         if t.get("gb") and all(r.get("ram_total_mib_mean") for r in rows):
             total_ram = sum(r["ram_total_mib_mean"] for r in rows)
             p["dataset_ram_ratio"] = round(t["gb"] * 1e9 / (total_ram * 2**20), 7)
@@ -170,9 +179,7 @@ def phase_costs(meta):
                 p["storage_ram_ratio"] = round(
                     sum(r["storage_mib_end"] for r in rows) / total_ram, 7
                 )
-        if any(
-            abs(r.get("seconds", 0) - duration) > max(1, duration * 0.1) for r in rows
-        ):
+        if not same_window(rows, duration):
             continue
         if all(r.get("logical_cpus") and "cpu_seconds" in r for r in rows):
             p["logical_cpus"] = sum(r["logical_cpus"] for r in rows)
@@ -233,8 +240,18 @@ MEASURES = (
     "dataset_ram_ratio",
     "storage_ram_ratio",
     "verified_records",
+    "unique_records",
     "coverage_pct",
     "errors",
+    "disk_bytes_per_op",
+    "disk_read_bytes_per_op",
+    "disk_write_bytes_per_op",
+    "steady_state_s",
+    "client_saturation_pct",
+    "node_imbalance_pct",
+    "node_imbalance_network_pct",
+    "node_imbalance_disk_pct",
+    "node_imbalance_storage_pct",
     *[
         op + "_" + level + "_median_ms"
         for op in OPERATIONS
@@ -393,16 +410,20 @@ def conditions(m):
     )
 
 
+def comparable(m):
+    return bool(
+        m.get("complete")
+        and not m.get("kind")
+        and m.get("test", {}).get("workload")
+        and m.get("result", {}).get("phases", {}).get("before")
+    )
+
+
 def repetitions(items):
     """Group completed runs with the same conditions, however they were launched."""
     groups = defaultdict(list)
     for m in items:
-        if (
-            m.get("complete")
-            and not m.get("kind")
-            and m.get("test", {}).get("workload")
-            and m.get("result", {}).get("phases", {}).get("before")
-        ):
+        if comparable(m):
             text = json.dumps(conditions(m), sort_keys=True, default=str)
             groups[hashlib.sha256(text.encode()).hexdigest()[:16]].append(m)
     found = []

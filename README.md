@@ -4,7 +4,7 @@
 
 DBMetron runs YCSB workloads against a database cluster and records throughput, latency, and errors alongside CPU, memory, and network usage on each host. It helps you investigate questions such as *What happens to read p99 and network traffic when a new node joins the cluster?*
 
-**Version 0.24.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
+**Version 0.25.0** supports **Apache Cassandra 5.0.x**. Install DBMetron once on a controller, enter your nodes' IPv4 addresses, and run experiments from a browser. The controller generates the load and saves the results, so you can close the browser during a run.
 
 [Quick start](#quick-start) · [Record without a workload](#record-without-a-workload) · [Architecture](#architecture) · [Requirements](#requirements) · [SSH setup](#host-monitoring) · [Bottleneck analysis](#performance-and-node-activity) · [Live JMX](#live-jmx-charts) · [Strict Research Mode](#strict-research-mode) · [Node administration](#node-administration) · [Hardware inventory](#hardware-inventory) · [First experiment](#first-experiment) · [Execution modes](#execution-modes-and-throughput-sweeps) · [Dataset size sweep](#automatic-dataset-size-sweep) · [Thread calibration](#automatic-thread-calibration) · [Results](#results) · [Docker lab](#docker-lab) · [Troubleshooting](#troubleshooting)
 
@@ -18,14 +18,14 @@ Choose **one** installer on the computer that will generate the load. Leave the 
 | Platform | Download | First launch |
 | --- | --- | --- |
 | macOS · Apple silicon or Intel | [DBMetron-Installer.dmg](https://github.com/p-potsikas/DBMetron/raw/main/downloads/DBMetron-Installer.dmg) | Mount the disk image and open **DBMetron Installer.app**. |
-| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.24.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.24.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
+| Ubuntu · amd64 or arm64 | [dbmetron-installer_0.25.0_all.deb](https://github.com/p-potsikas/DBMetron/raw/main/downloads/dbmetron-installer_0.25.0_all.deb) | Install the local package with App Center or APT, then open **DBMetron Installer** from Applications. |
 
-Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.24.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
+Compare the download with [SHA256SUMS](downloads/SHA256SUMS) using `shasum -a 256 DBMetron-Installer.dmg` on macOS or `sha256sum dbmetron-installer_0.25.0_all.deb` on Ubuntu. The macOS application is unsigned and has not been notarized. If macOS blocks it, use the [source instructions](#install-from-source) below.
 
 For an Ubuntu terminal installation, run these commands from the download directory. Only the package installation needs administrator privileges.
 
 ```bash
-sudo apt install ./dbmetron-installer_0.24.0_all.deb
+sudo apt install ./dbmetron-installer_0.25.0_all.deb
 dbmetron-installer
 ```
 
@@ -39,7 +39,7 @@ dbmetron-installer
 
 Choose **System**, **Light** or **Dark** in the theme menu. System follows the operating system. Your browser saves the choice separately for the installation wizard and the dashboard when they use different ports.
 
-Apache Cassandra is the only registered database in v0.24.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
+Apache Cassandra is the only registered database in v0.25.0. The [adapter guide](docs/adapters.md) explains how to add more engines.
 
 ### Connect to Cassandra
 
@@ -60,7 +60,7 @@ The connection check verifies that each IP reaches a distinct member of the same
 
 ### Install from source
 
-On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.24.0.
+On macOS or Ubuntu, open Terminal in the extracted project directory. Run the wizard as your own account. The same script works from an existing checkout after updating it to v0.25.0.
 
 ```bash
 bash install.sh
@@ -68,7 +68,7 @@ bash install.sh
 
 The launcher looks for Python 3.10–3.13 with venv and ensurepip. If needed, it asks before downloading a checksum-verified private Python 3.12.16 build from Astral. Setup uses a private virtual environment. It checks the pinned Python dependencies, Java 17 and the YCSB Cassandra binding before deciding which components to install. It can download Eclipse Temurin 17 and YCSB without changing the system Java installation.
 
-### Upgrade from v0.3.0 through v0.23.0
+### Upgrade from v0.3.0 through v0.24.0
 
 Finish active runs and stop the previous controller. If you installed from the GitHub checkout on your Mac, use Terminal.
 
@@ -397,7 +397,7 @@ Open **Experiment → Benchmark execution mode**. Start with **Time-based** for 
 
 1. Connect the cluster and enable SSH for per-node measurements. Use a dedicated test cluster with sufficient free disk space on every host.
 2. Select **Experiment → Automatic Dataset Size Sweep**. Start small with `1, 2, 5` GB. The editable default sequence is `1, 5, 10, 25, 50, 100, 250, 500, 1000`. It inserts 1,941 GB of logical field data per repetition across all sizes. Replication, compaction, metadata and retained snapshots can consume additional space.
-3. Choose **Full Dataset Coverage** for a complete read of every initial key. For a fixed observation window with any standard or custom mix, choose **Time-based**. The timed protocol makes no key coverage guarantee.
+3. Choose **Full Dataset Coverage** for a complete read of every initial key. For a fixed observation window with any standard or custom mix, choose **Time-based**. The timed protocol makes no key coverage guarantee, but Results shows the coverage it reached.
 4. Set repetitions per setting. Automatic thread selection calibrates on the first size and then holds both counts constant. Manual selection is useful when comparing against a fixed client configuration. The requested throughput applies to Run. Load is uncapped.
 5. Review the entire size list, cluster identity, reset scope and possible restarts. A failure or cancellation stops the series. Each completed run has its own files. Check the original approved keyspaces and the available disk space before confirming.
 6. In **Results**, switch the series or an individual run between **Load** and **Run · Baseline**. Expand the latency, resource, cost and memory sections. Use **Select series → Compare** to match nodes by IP and choose the phase. **Export Excel** includes separate size charts and statistics for both phases.
@@ -569,6 +569,25 @@ Completed runs with the same conditions form one row in **Results** with the mea
 
 Runs share a group only if the database, connection mode, nodes and their configured limits, Cassandra version, workload mix, distribution, dataset, replication, consistency, thread counts, target, warmup, measurement limits, start procedure, SSH monitoring and note all match. **Use the note to keep apart conditions that DBMetron cannot see**, such as a change in `cassandra.yaml`. Zipfian runs with inserts from v0.19 or earlier stay apart from newer ones because their key space had a different size. Incomplete runs never count. Failed operations and mixed DBMetron versions are flagged.
 
+### Research indicators
+
+Each run shows these values under **Load** and **Run · Baseline**, and grouped repetitions add the mean and 95% confidence interval. Values that need node data stay blank without SSH monitoring.
+
+| Indicator | Needs |
+| --- | --- |
+| Dataset coverage and unique records accessed | A new run. Mixes with scans have no value in Run |
+| Dataset-to-RAM ratio, CPU cost per million operations, network and disk bytes per operation | SSH monitoring on every node |
+| Time to steady state | At least 12 reporting intervals, about one minute |
+| Client saturation | YCSB on its own machine |
+| Node imbalance for CPU, network, disk I/O and stored data | Two or more nodes with SSH monitoring |
+
+**Protocol deviation and scaling** at the top of Results fills itself from completed runs with matching settings.
+
+- **Throughput and p99 deviation** compare execution modes such as Time-based and Full Dataset Coverage. For Full Dataset Coverage, run Time-based with Workload C and **uniform** distribution.
+- **Speedup and scaling efficiency** compare clusters with a different number of nodes. Connect to the smaller cluster, run the experiment without a target rate, then connect to the larger cluster and run the same experiment again.
+
+See [Research indicators](docs/measurements.md#research-indicators) for the formulas and their limits.
+
 ### Compare experiments
 
 1. Tick two or more runs with phase data in **Results** and click **Compare**. The labels R1, R2 and so on follow the visible history order.
@@ -584,7 +603,7 @@ Select one or more finished runs and click **Export Excel**. The controller buil
 
 **JMX Load** and **JMX Run** contain editable scatter charts with numeric time axes. Curves labeled R1, R2 and so on correspond to the **Runs** sheet. Each IP has its own charts. The adjacent **JMX Load data** and **JMX Run data** sheets contain their source values. Export includes both measured phases when available, even if the comparison displays only one. The selected node filter applies to these charts. Topology changes can also produce **JMX Transition** and **JMX After**. A chart requires at least one numeric value. Historical charts use up to 1,200 points per series. **Host samples** retains all original rows for all nodes.
 
-When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. For size sweeps, **Size N Load** and **Size N Run** contain editable scatter charts against numeric GB values and memory ratios. For series, **Repetitions** summarizes the selected completed runs only. **Performance** includes measured duration, stop reason and normalized costs. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
+When phase data is available, **Comparison** contains editable Excel charts and their numeric source cells for the selected phase, node and summary mode. Without an active comparison, the export defaults to baseline for experiments and observation for host recordings. **Runs**, **Performance**, **Nodes**, **YCSB intervals**, **Host samples** and **Calibration** retain all available data for the selected runs, regardless of chart filters. For size sweeps, **Size N Load** and **Size N Run** contain editable scatter charts against numeric GB values and memory ratios. For series, **Repetitions** summarizes the selected completed runs only. **Protocol deviation** and **Scaling** appear when the selected runs can be compared. **Performance** includes measured duration, stop reason and normalized costs. Missing measurements stay blank. Standalone calibrations can be exported even without phase charts. Review node IPs and notes before sharing a workbook.
 
 ### Delete results
 
