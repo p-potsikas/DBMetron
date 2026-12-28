@@ -471,7 +471,7 @@ def run(store, t, passwords=None):
                 JOB.space = {}
                 JOB.output = []
             JOB.say(
-                f"Run {index + 1}/{total} · {size} GB · {target or 'unlimited'} ops/s · repetition {batch['repetition']}/{repeats}"
+                f"Run {index + 1}/{total} · {size} GB · {f'{target} ops/s' if target else 'maximum rate'} · repetition {batch['repetition']}/{repeats}"
             )
             attempts(store, child, password_map.copy())
             previous = child

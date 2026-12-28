@@ -159,7 +159,7 @@ function summaryRows(t) {
     ["Mode", modeNames[t.execution_mode] || "Time-based"],
     [
       "Target",
-      rates.map((n) => (Number(n) ? fmt(n, 0) : "Unlimited")).join(", ") +
+      rates.map((n) => (Number(n) ? fmt(n, 0) : "Maximum")).join(", ") +
         (rates.some(Number) ? " ops/s" : ""),
     ],
     [
@@ -377,7 +377,7 @@ function runCellList(m, state) {
       [topology, t.rf ? "RF " + t.rf : "", t.cl].filter(Boolean).join(" · "),
     ),
     cell(t.threads && !kind ? fmt(t.threads, 0) : "—"),
-    cell(!t.workload || kind ? "—" : Number(t.target) ? fmt(t.target, 0) + " ops/s" : "Unlimited"),
+    cell(!t.workload || kind ? "—" : Number(t.target) ? fmt(t.target, 0) + " ops/s" : "Maximum"),
     p?.ops_mean != null ? "<b>" + num(p.ops_mean) + "</b> ops/s" : "—",
     latencies.join("") || "—",
     p?.errors != null

@@ -132,7 +132,7 @@ WORKLOAD = {
     "threads": number("Benchmark threads", 64, 1, 4096),
     "load_threads": number("Load threads", 128, 1, 4096),
     "load_retries": number("Load retries per insert", 20, 0, 100),
-    "target": number("Target ops/s (0 = unlimited)", 0, 0, 10_000_000),
+    "target": number("Target ops/s (0 = maximum)", 0, 0, 10_000_000),
     "warmup": number("Warmup (s)", 300, 0, 7200),
     "before": number("Baseline duration (s)", 600, 10, 14400),
     "after": number("Post-change duration (s)", 600, 0, 14400),

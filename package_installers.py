@@ -131,7 +131,7 @@ def dmg(tmp):
                     ["hfsplus", raw, "chmod", mode, "/" + str(file.relative_to(stage))],
                     check=True,
                 )
-        subprocess.run(["dmg", "build", raw, DMG], check=True)
+        subprocess.run(["dmg", "-c", "zlib", "build", raw, DMG], check=True)
 
 
 if __name__ == "__main__":

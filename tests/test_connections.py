@@ -47,6 +47,10 @@ class Connections(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.get_json())
         return r.get_json()["profile"]
 
+    def test_runs_are_not_limited_by_default(self):
+        profile = self.connect()
+        self.assertEqual(self.store.test({"profile": profile})["target"], 0)
+
     def test_address_formats_and_invalid_input(self):
         self.assertEqual(addresses(" 192.0.2.10,\n192.0.2.11;"), IPS)
         for raw in (

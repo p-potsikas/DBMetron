@@ -240,7 +240,7 @@ function drawComparison() {
           t.workload && phase !== "load"
             ? Number(t.target)
               ? t.target + " target ops/s"
-              : "Uncapped"
+              : "Maximum rate"
             : "",
           t.note,
           m.complete ? "" : "Incomplete",

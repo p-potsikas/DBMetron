@@ -13,7 +13,8 @@ from .settings import LabError, integer
 from .workloads.mix import OPERATIONS, PRESETS
 
 MODES = ("time", "operations", "hybrid", "sweep", "coverage", "size_sweep")
-DEFAULT_RATES = list(range(5000, 40001, 5000))
+# 0 runs without a limit, at the maximum rate the thread count reaches.
+DEFAULT_RATES = [0]
 
 
 def configure(t, data):
@@ -92,11 +93,14 @@ def configure(t, data):
             )
     if mode == "sweep":
         rates = data.get("sweep_rates", DEFAULT_RATES)
-        if not isinstance(rates, list) or not 2 <= len(rates) <= 64:
-            raise LabError("Enter 2 to 64 target rates in ops/s.")
-        rates = [integer(n, 1, 10000000, "Target ops/s") for n in rates]
-        if sorted(set(rates)) != rates:
+        if not isinstance(rates, list) or not 1 <= len(rates) <= 64:
+            raise LabError("Enter 1 to 64 target rates in ops/s. 0 means maximum.")
+        rates = [integer(n, 0, 10000000, "Target ops/s") for n in rates]
+        limits = [n for n in rates if n]
+        if sorted(set(limits)) != limits or rates.count(0) > 1:
             raise LabError("Target rates must be distinct and in ascending order.")
+        # The maximum is the highest load, so it runs last.
+        rates = limits + [0] * rates.count(0)
         t.update(sweep_rates=rates, target=rates[0])
     return dict(
         mode=mode,

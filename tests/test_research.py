@@ -27,11 +27,24 @@ class ResearchTests(unittest.TestCase):
         plan = research.configure(
             self.test, dict(execution_mode="sweep", repetitions=5)
         )
-        self.assertEqual(plan["runs"], 40)
-        self.assertEqual(plan["targets"], list(range(5000, 40001, 5000)))
+        self.assertEqual((plan["runs"], plan["targets"]), (5, [0]))
+        self.assertEqual(self.test["target"], 0)
+
+    def test_maximum_rate_runs_last(self):
+        for rates, expected in (
+            ([0], [0]),
+            ([50], [50]),
+            ([0, 30], [30, 0]),
+            ([30, 60, 0], [30, 60, 0]),
+        ):
+            plan = research.configure(
+                self.test, dict(execution_mode="sweep", sweep_rates=rates)
+            )
+            self.assertEqual(plan["targets"], expected)
+            self.assertEqual(self.test["target"], expected[0])
 
     def test_invalid_plans(self):
-        for rates in ([50], [5, 4], [25, 25], [0, 30], list(range(1, 66)), None):
+        for rates in ([], [5, 4], [25, 25], [0, 0], [-1, 5], list(range(1, 66)), None):
             with self.assertRaises(LabError):
                 research.configure(
                     self.test, dict(execution_mode="sweep", sweep_rates=rates)
