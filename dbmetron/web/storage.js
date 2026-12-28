@@ -117,7 +117,7 @@ function stageText(name, s) {
     " · " +
     fmt(s.threads, 0) +
     " threads · " +
-    (s.target ? fmt(s.target, 0) + " target ops/s" : "no target rate")
+    (s.target ? fmt(s.target, 0) + " target ops/s" : "maximum rate")
   );
 }
 
@@ -133,7 +133,7 @@ function propertyTable(stages) {
       ["Setting", ...names.map((k) => stageNames[k])],
       [
         row("threads", (s) => s.threads),
-        row("target (ops/s)", (s) => s.target || "unlimited"),
+        row("target (ops/s)", (s) => s.target || "maximum"),
         row("binding", (s) => s.binding),
         row("workload class", (s) => s.workload),
         row("Java heap", (s) => s.java_heap),

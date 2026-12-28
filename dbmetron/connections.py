@@ -38,7 +38,6 @@ class IPStore(Store):
         self.node_fields = {}
         self.test_fields["gb"] = {**self.test_fields["gb"], "default": 1}
         self.test_fields["workload"] = {**self.test_fields["workload"], "default": "C"}
-        self.test_fields["target"] = {**self.test_fields["target"], "default": 250}
         self.test_fields["threads"] = {**self.test_fields["threads"], "default": 8}
         self.test_fields["load_threads"] = {
             **self.test_fields["load_threads"],

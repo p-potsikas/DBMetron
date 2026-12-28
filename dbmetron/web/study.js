@@ -33,7 +33,8 @@ function executionData() {
   if (execution_mode === "sweep")
     data.sweep_rates = $("sweepRates")
       .value.split(",")
-      .map((n) => Number(n.trim()));
+      .filter((n) => n.trim())
+      .map(Number);
   if (execution_mode === "size_sweep") {
     data.dataset_sizes = $("datasetSizes")
       .value.split(",")
@@ -93,7 +94,7 @@ function executionControls() {
     operations: "Finish the requested number of operations. Warmup runs separately.",
     hybrid: "Stop at the operation count or time limit, whichever comes first. Warmup runs separately.",
     sweep:
-      "Run every target in ascending order. The target replaces the single rate for each measurement.",
+      "Enter 0 to run at the maximum rate, or a list such as 5000, 10000, 0 to compare limits. Targets run in ascending order and the maximum runs last.",
   }[mode];
   $("executionDetail").textContent =
     info +
@@ -127,7 +128,7 @@ function executionSummary(plan, t, cold) {
     plan.repetitions +
     " repetition(s) per setting.\n" +
     "Target ops/s · " +
-    plan.targets.map((n) => n || "Unlimited").join(", ");
+    plan.targets.map((n) => n || "Maximum").join(", ");
   if (plan.dataset_sizes)
     info +=
       "\nDataset sizes (GB) · " +
@@ -167,7 +168,7 @@ function batchProgress() {
     pct +
     '"></progress><p>Target · ' +
     (b.gb ? fmt(b.gb, 0) + " GB · " : "") +
-    (b.target ? fmt(b.target, 0) + " ops/s" : "Unlimited") +
+    (b.target ? fmt(b.target, 0) + " ops/s" : "Maximum") +
     " · Repetition " +
     b.repetition +
     " · Series elapsed " +
@@ -185,7 +186,7 @@ function runResearch(m) {
     "</h3>";
   html +=
     "<p>" +
-    (t.target ? fmt(t.target, 0) + " target ops/s" : "Uncapped") +
+    (t.target ? fmt(t.target, 0) + " target ops/s" : "Maximum rate") +
     (t.operation_count ? " · " + fmt(t.operation_count, 0) + " operation limit" : "") +
     (p?.stop_reason ? " · Stopped by " + esc(p.stop_reason) + " limit" : "") +
     "</p>";
@@ -654,16 +655,23 @@ function seriesGraphs(el, m, phase) {
     names = metricNames();
   const rows = [],
     hosts = new Set(),
-    points = study.points.map((p) => ({
-      x: p[study.axis],
-      stats: phase === "load" ? p.load : p.metrics,
-    }));
+    points = study.points.map((p) => {
+      const max = !bySize && !p.target;
+      return {
+        // A run without a limit has no requested rate, so it is drawn at the rate it achieved.
+        x: max ? p.metrics[""]?.ops_mean?.mean : p[study.axis],
+        max,
+        stats: phase === "load" ? p.load : p.metrics,
+      };
+    }),
+    limited = points.filter((p) => !p.max);
+  points.sort((a, b) => a.max - b.max);
   for (const point of points)
     for (const [ip, group] of Object.entries(point.stats)) {
       if (ip) hosts.add(ip);
       for (const [key, s] of Object.entries(group))
         rows.push([
-          fmt(point.x, 0),
+          point.max ? "Maximum" : fmt(point.x, 0),
           ip || "Workload",
           names[key] || key,
           s.n,
@@ -683,7 +691,7 @@ function seriesGraphs(el, m, phase) {
       .sort((a, b) => a[0] - b[0]),
   });
   let html = "";
-  if (bySize || m.test.execution_mode === "sweep") {
+  if (bySize || (m.test.execution_mode === "sweep" && limited.length)) {
     let main = "",
       resources = "",
       extra = "",
@@ -691,7 +699,7 @@ function seriesGraphs(el, m, phase) {
       ratios = "";
     const rate = [curve("Achieved", "ops_mean")];
     if (!bySize && phase !== "load")
-      rate.push({ name: "Requested", color: "var(--mut)", values: points.map((p) => [p.x, p.x]) });
+      rate.push({ name: "Requested", color: "var(--mut)", values: limited.map((p) => [p.x, p.x]) });
     main += lineFigure("Throughput (ops/s)", rate, axis);
     for (const key of [
       "duration_s",
@@ -745,6 +753,9 @@ function seriesGraphs(el, m, phase) {
         );
       }
     html =
+      (limited.length < points.length
+        ? '<p class="mut">The maximum run is drawn at the rate it achieved. Its latency is measured from the actual start time, not the scheduled one, so do not compare it directly with the limited runs.</p>'
+        : "") +
       '<div class="lineGrid">' +
       main +
       "</div>" +

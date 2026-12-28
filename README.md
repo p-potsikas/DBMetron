@@ -369,7 +369,7 @@ Open [02 · Experiment](http://127.0.0.1:8080/#experiment). These settings provi
 | Request distribution | Uniform |
 | Calibration thread counts | 8, 16 for a short functional test |
 | Calibration sample | Fast · 100,000 records · 15 seconds · 5 repetitions per count |
-| Target throughput | 250 operations/s |
+| Target throughput | Maximum (`0`, no limit) |
 | Replication factor / consistency | 1 / ONE |
 | Compression | Off |
 | Warmup / measurement | 10 s / 30 s |
@@ -412,7 +412,7 @@ One pass requests every initial key exactly once. Each worker receives distinct 
 
 ### Throughput sweep
 
-For a first automatic sweep, select **Throughput sweep**, enter `5000, 10000, 15000` and set **Duration per target** to 60 seconds. With two repetitions the controller runs six fresh loads and six measurements after a single confirmation. The default list runs from 5,000 to 40,000 ops/s in increments of 5,000. Enter 2–64 distinct, increasing integer targets. Thread saturation stops calibration only. The sweep visits every target unless the job fails or is cancelled.
+For a first automatic sweep, select **Throughput sweep**, replace the default `0` with `5000, 10000, 15000` and set **Duration per target** to 60 seconds. With two repetitions the controller runs six fresh loads and six measurements after a single confirmation. The default `0` applies no limit, so YCSB runs at the maximum rate its thread count reaches. Enter 1–64 distinct, increasing integer targets. You can include `0` in a list to add a run at the maximum rate, which always runs last. Latency in that run is measured from the actual start time, while limited runs use the scheduled start time, so do not compare the two directly. Thread saturation stops calibration only. The sweep visits every target unless the job fails or is cancelled.
 
 **Repetitions per target** defaults to one and accepts 1–30. For research, start with five or more repetitions and check the variation. The controller repeats each target before advancing. Automatic mode calibrates once and reuses the chosen load and benchmark thread counts. Manual mode preserves both counts. Each trial resets the approved benchmark data, loads a new dataset and performs the selected start procedure. Cold start restarts Cassandra for **each** trial. Allow time and disk space for repeated loading and snapshots. An aborted series keeps the runs already saved.
 
